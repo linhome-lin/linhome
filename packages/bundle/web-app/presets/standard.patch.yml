@@ -79,6 +79,9 @@
                   auto: false
                   thresholdRatio: 0.72
                   retainRatio: 0.5
+                  restorePoint:
+                    enabled: !!js process.platform === 'win32'
+                    keep: 5
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner

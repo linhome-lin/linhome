@@ -71,6 +71,10 @@
             config:
               - id: compaction-basic
                 name: '@deepseek-ai/dsh-compaction-basic'
+                config:
+                  restorePoint:
+                    enabled: !!js process.platform === 'win32'
+                    keep: 5
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner

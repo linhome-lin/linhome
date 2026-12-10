@@ -77,6 +77,39 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\linhome-backup.ps1
 
 `pre-restore` 快照故意不计入轮转数量，会一直累积，直到手工删除。确认 `-List` 中的 id 后，删除指定快照目录即可回收空间；不要删除 `serie.json` 或 `lastKnownGood`。
 
+## 压缩前保护
+
+Linhome 在每次**手动**上下文压缩之前都会创建一个经过校验的还原点。`compaction-basic` 提供方在压缩事务写入第一个事件之前运行备份脚本，因此备份失败会中止这次尝试：不会追加任何 `compaction/*` 事件，会话历史保持不变，发起请求的命令、工具或面板会收到失败结果。
+
+保护覆盖所有手动入口：`/compact`、`compact_now` 与 `compact_checkpoint` 工具，以及 Compaction 面板的压缩与检查点操作。自动压力压缩与上下文溢出压缩是安全网而不是手动请求，因此不创建快照。请保持自动压缩关闭（随附预设就是这样），并把手动检查点作为质量路径。
+
+保护配置在 agent 预设里的 `compaction-basic` 行上：
+
+```yaml
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  config:
+    restorePoint:
+      enabled: true
+      keep: 5
+```
+
+随附的 Web 预设只在 Windows 上启用它（`enabled: !!js process.platform === 'win32'`），并保留五份快照。省略的字段默认是 `label: pre-compaction`、`keep: 0`（保留每一份快照）、`timeoutMs: 300000` 与 `powershell.exe`。脚本按安装目录旁的 `tools\linhome-backup.ps1` 查找；`snapshotsDir` 默认是 `<installation>\snapshots\linhome-recovery`，`sourceHome` 默认是运行中的 Harness home（先 `$DSH_HOME`，再 `~/.dsh`）。安装布局不同时（例如打包后的桌面构建），请显式设置 `backupScript`、`snapshotsDir` 或 `sourceHome`。打包构建必须把 `tools\linhome-backup.ps1` 放进安装目录，并把 `snapshotsDir` 指向可写目录；脚本缺失或存储不可写时，手动压缩会按设计被中止。
+
+`/compact` 在 agent 空闲时运行，而工具与面板在活动回合内调用；保护仍然在事务之前运行脚本，脚本自身的一致性限制同样适用（见[威胁模型](#threat-model)）。一个保护进程只串行化自己的备份，它不是跨进程锁。
+
+紧急停用时，在 DSH 宿主进程的环境中设置 `LINHOME_DISABLE_RESTORE_POINT=1` 并重启它。保护会记录自己已被停用，手动压缩随即在没有快照的情况下继续。永久停用则在活动预设（随附预设或 profile 中固定的副本）的 `compaction-basic` 行上设置 `restorePoint.enabled: false`；在没有 `powershell.exe` 的平台上，保持关闭或把 `powershell` 指向兼容的可执行程序。停用保护不会停用压缩本身。
+
+验证保护：触发一次手动压缩，然后列出快照存储，确认出现带预期源路径的 `pre-compaction` 快照：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\linhome-restore.ps1 -List
+```
+
+`packages/compaction/compaction-basic/tests/restore-point.spec.ts` 覆盖该保护：备份失败会中止 `/compact` 与直接的 `compactRegion` 请求，且不追加压缩事件；自动策略不受该保护影响。
+
+<a id="threat-model"></a>
+
 ## 威胁模型
 
 已覆盖的失败：

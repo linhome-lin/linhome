@@ -32,6 +32,8 @@ import {
 } from './region.ts'
 import { summarizeWithLlm } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult, SummaryRoute } from './summarizer.ts'
+import { createRestorePointRunner, RestorePointError } from './restore-point.ts'
+import type { RestorePointRunner } from './restore-point.ts'
 import type {
   BasicCompactionConfig,
   ModelCompactPolicyConfig,
@@ -44,8 +46,10 @@ export type {
   ModelCompactPolicyConfig,
   ResolvedCompactSpec,
   ResolvedConfig,
+  ResolvedRestorePoint,
   ResolvedRetention,
   ResolvedTargetPolicy,
+  RestorePointConfig,
 } from './types.ts'
 
 /** Detach a route that names both provider and model; any other value is no route. */
@@ -149,10 +153,34 @@ export class BasicCompactionEngine extends CompactionEngine {
     maxOverflowRetries: maxOverflowRetriesSchema,
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
+    restorePoint: z.object({
+      enabled: z.boolean()
+        .description('Require a verified filesystem snapshot before every manual compaction.'),
+      backupScript: z.string()
+        .description('Absolute path to tools/linhome-backup.ps1; discovered from the installation when omitted.'),
+      snapshotsDir: z.string()
+        .description('Snapshot store; defaults to <installation>/snapshots/linhome-recovery.'),
+      sourceHome: z.string()
+        .description('Home copied into the snapshot; defaults to the live Harness home.'),
+      label: z.string()
+        .description('Manifest label recorded for the restore point.'),
+      keep: z.number().step(1).min(0)
+        .description('Snapshots kept after success; 0 keeps every snapshot.'),
+      timeoutMs: z.number().step(1).min(1)
+        .description('Maximum backup runtime in milliseconds.'),
+      powershell: z.string()
+        .description('PowerShell executable; defaults to powershell.exe.'),
+    }).description('Verified restore point taken before each manual compaction.'),
   })
 
   /** Resolved and validated compaction configuration. */
   readonly config: ResolvedConfig
+
+  /** Complete manual-compaction guard, or `undefined` when the switch is off. */
+  private readonly restorePoint: RestorePointRunner | undefined
+
+  /** Nesting depth of automatic compaction entry points (0 = a manual call). */
+  private automaticDepth = 0
 
   private readonly warnedPressureConfigTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
@@ -163,6 +191,9 @@ export class BasicCompactionEngine extends CompactionEngine {
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx)
     this.config = resolveConfig(config)
+    this.restorePoint = createRestorePointRunner(this.config.restorePoint, {
+      log: message => this.ctx.logger.info(message),
+    })
     this.answeredRoute = this.ctx.sessionProjections.register(answeredRouteProjectionDefinition)
     if (this.config.auto) this._registerAutomaticCompaction()
   }
@@ -319,7 +350,16 @@ export class BasicCompactionEngine extends CompactionEngine {
    * @param signal - live turn cancellation signal forwarded to summarization.
    * @returns the latest summary compaction result, or `null` when no summary ran.
    */
-  override async compactIfNeeded(
+  override compactIfNeeded(
+    agent: Agent,
+    trigger: CompactionTrigger,
+    signal: AbortSignal,
+  ): Promise<CompactionResult | null> {
+    return this.enterAutomatic(() => this.chooseAutomaticCompaction(agent, trigger, signal))
+  }
+
+  /** Body of {@link compactIfNeeded}, run inside the automatic-depth bracket. */
+  private async chooseAutomaticCompaction(
     agent: Agent,
     trigger: CompactionTrigger,
     signal: AbortSignal,
@@ -343,7 +383,19 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /** Price the proposed header; switch checks require history below its threshold. */
-  private async compactPressure(
+  private compactPressure(
+    agent: Agent,
+    header: EpochHeader,
+    signal: AbortSignal,
+    requireBelowThreshold: boolean,
+  ): Promise<CompactionResult | null> {
+    return this.enterAutomatic(() => (
+      this.compactPressuredTarget(agent, header, signal, requireBelowThreshold)
+    ))
+  }
+
+  /** Body of {@link compactPressure}, run inside the automatic-depth bracket. */
+  private async compactPressuredTarget(
     agent: Agent,
     header: EpochHeader,
     signal: AbortSignal,
@@ -415,6 +467,15 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<CompactionResult> {
+    // Automatic pressure and overflow paths enter through compactIfNeeded or
+    // compactPressure, which bracket themselves as automatic. A direct call is
+    // one manual region request (`compact_checkpoint`, the Compaction panel),
+    // so it must own a verified restore point before the transaction starts.
+    if (this.automaticDepth === 0) {
+      signal?.throwIfAborted()
+      assertNoActiveCompaction(agent.session, 'manual compaction')
+      await this.ensureRestorePoint()
+    }
     return compactSurfaceRegion(
       this.regionDependencies(),
       agent.session,
@@ -451,6 +512,9 @@ export class BasicCompactionEngine extends CompactionEngine {
             0,
           )
           if (range === null) return null
+          operationSignal.throwIfAborted()
+          await this.ensureRestorePoint()
+          operationSignal.throwIfAborted()
           return await compactSurfaceRegion(
             this.regionDependencies(),
             agent.session,
@@ -480,9 +544,51 @@ export class BasicCompactionEngine extends CompactionEngine {
         }
       })
     } catch (error: unknown) {
+      // A refused restore point is a distinct, actionable refusal: do not
+      // relabel it as the generic idle-admission ("busy") failure.
+      if (error instanceof RestorePointError) throw error
       throw new ManualCompactionError(
         'busy',
         'manual compaction requires an idle agent with no waking queued work',
+        { cause: error },
+      )
+    }
+  }
+
+  /**
+   * Bracket one automatic entry point so a nested `compactRegion` call cannot
+   * mistake itself for a manual request and demand a restore point mid-turn.
+   * The increment is synchronous, before the first await, and the decrement is
+   * a `finally`, so a rejected automatic attempt cannot leave the depth raised.
+   */
+  private async enterAutomatic<T>(run: () => Promise<T>): Promise<T> {
+    this.automaticDepth += 1
+    try {
+      return await run()
+    } finally {
+      this.automaticDepth -= 1
+    }
+  }
+
+  /**
+   * Require one verified restore point before a manual compaction writes.
+   * Exposed as a protected hook so tests can substitute the process boundary
+   * without launching PowerShell; production delegates to the recovery script.
+   * @throws {RestorePointError} when the backup did not produce a verified snapshot.
+   */
+  protected async ensureRestorePoint(): Promise<void> {
+    const runner = this.restorePoint
+    if (runner === undefined) return
+    try {
+      await runner.run()
+    } catch (error: unknown) {
+      if (error instanceof RestorePointError) {
+        this.ctx.logger.warn(error.message)
+        throw error
+      }
+      throw new RestorePointError(
+        'restore point failed: the backup runner threw an unexpected error. '
+        + 'Manual compaction was aborted and no compaction events were written.',
         { cause: error },
       )
     }

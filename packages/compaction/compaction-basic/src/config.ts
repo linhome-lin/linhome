@@ -12,6 +12,7 @@ import type {
   ModelCompactPolicyConfig,
   ResolvedCompactSpec,
   ResolvedConfig,
+  ResolvedRestorePoint,
   ResolvedRetention,
   ResolvedTargetPolicy,
 } from './types.ts'
@@ -21,6 +22,18 @@ const DEFAULT_THRESHOLD_RATIO = 0.8
 
 /** Default verbatim-tail fraction for every routed model. */
 const DEFAULT_RETAIN_RATIO = 0.16
+
+/** Default manifest label of one pre-compaction restore point. */
+const DEFAULT_RESTORE_POINT_LABEL = 'pre-compaction'
+
+/** Default maximum restore-point runtime (five minutes). */
+const DEFAULT_RESTORE_POINT_TIMEOUT_MS = 300_000
+
+/** Largest accepted restore-point runtime (one hour). */
+const MAX_RESTORE_POINT_TIMEOUT_MS = 3_600_000
+
+/** Longest label the recovery script accepts. */
+const MAX_RESTORE_POINT_LABEL = 120
 
 /** Fields shared by top-level defaults and exact-target overrides. */
 const POLICY_CONFIG_KEYS = [
@@ -40,6 +53,19 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
   'modelPolicies',
   'auto',
+  'restorePoint',
+])
+
+/** Complete restore-point configuration key set. */
+const RESTORE_POINT_KEYS: ReadonlySet<string> = new Set([
+  'enabled',
+  'backupScript',
+  'snapshotsDir',
+  'sourceHome',
+  'label',
+  'keep',
+  'timeoutMs',
+  'powershell',
 ])
 
 /** Complete exact-target override key set. */
@@ -106,6 +132,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     modelPolicies,
     auto: config.auto ?? true,
+    restorePoint: resolveRestorePoint(config.restorePoint),
   })
 }
 
@@ -324,6 +351,67 @@ function validateSummarizationPair(
       + 'as an empty or non-empty pair',
     )
   }
+}
+
+/** Validate and detach the optional pre-compaction restore-point block. */
+function resolveRestorePoint(source: unknown): ResolvedRestorePoint {
+  if (source === undefined) {
+    return {
+      enabled: false,
+      label: DEFAULT_RESTORE_POINT_LABEL,
+      keep: 0,
+      timeoutMs: DEFAULT_RESTORE_POINT_TIMEOUT_MS,
+    }
+  }
+  if (!isUnknownRecord(source)) {
+    throw new Error('BasicCompactionConfig.restorePoint must be an object')
+  }
+  validateKeys(source, RESTORE_POINT_KEYS, 'BasicCompactionConfig.restorePoint')
+
+  const enabled = source.enabled
+  if (enabled !== undefined && typeof enabled !== 'boolean') {
+    throw new Error('BasicCompactionConfig.restorePoint.enabled must be a boolean')
+  }
+  const backupScript = optionalNonEmptyString(source.backupScript, 'backupScript')
+  const snapshotsDir = optionalNonEmptyString(source.snapshotsDir, 'snapshotsDir')
+  const sourceHome = optionalNonEmptyString(source.sourceHome, 'sourceHome')
+  const powershell = optionalNonEmptyString(source.powershell, 'powershell')
+  const label = source.label ?? DEFAULT_RESTORE_POINT_LABEL
+  assertNonEmptyString('BasicCompactionConfig.restorePoint.label', label)
+  if (label.length > MAX_RESTORE_POINT_LABEL) {
+    throw new Error(
+      `BasicCompactionConfig.restorePoint.label must be at most ${MAX_RESTORE_POINT_LABEL} characters`,
+    )
+  }
+  const keep = source.keep ?? 0
+  assertNonNegativeInteger('BasicCompactionConfig.restorePoint.keep', keep)
+  const timeoutMs = source.timeoutMs ?? DEFAULT_RESTORE_POINT_TIMEOUT_MS
+  assertPositiveInteger('BasicCompactionConfig.restorePoint.timeoutMs', timeoutMs)
+  if (timeoutMs > MAX_RESTORE_POINT_TIMEOUT_MS) {
+    throw new Error(
+      `BasicCompactionConfig.restorePoint.timeoutMs must be at most ${MAX_RESTORE_POINT_TIMEOUT_MS}`,
+    )
+  }
+
+  return {
+    enabled: enabled === true,
+    label,
+    keep,
+    timeoutMs,
+    ...backupScript === undefined ? {} : { backupScript },
+    ...snapshotsDir === undefined ? {} : { snapshotsDir },
+    ...sourceHome === undefined ? {} : { sourceHome },
+    ...powershell === undefined ? {} : { powershell },
+  }
+}
+
+/** Validate one optional non-empty path or executable name. */
+function optionalNonEmptyString(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`BasicCompactionConfig.restorePoint.${field} must be a non-empty string`)
+  }
+  return value
 }
 
 /** Reject stale or misspelled keys before defaults can hide them. */

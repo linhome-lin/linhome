@@ -331,8 +331,15 @@ describe('compact configuration and defaults', () => {
       maxOverflowRetries: 1,
       modelPolicies: [],
       auto: true,
+      restorePoint: {
+        enabled: false,
+        label: 'pre-compaction',
+        keep: 0,
+        timeoutMs: 300_000,
+      },
     })
     expect(Object.isFrozen(resolved)).toBe(true)
+    expect(Object.isFrozen(resolved.restorePoint)).toBe(true)
   })
 
   it('defaults summary generation to headroom and preserves explicit caps', () => {

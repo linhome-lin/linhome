@@ -77,6 +77,37 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\linhome-backup.ps1
 
 `pre-restore` snapshots are deliberately outside the rotation count and accumulate until removed by hand. Reclaim space by deleting a named snapshot directory after confirming its id with `-List`; do not delete `serie.json` or `lastKnownGood`.
 
+## Pre-compaction guard
+
+Linhome creates a verified restore point before every **manual** context compaction. The `compaction-basic` provider runs the backup script before the compaction transaction writes its first event, so a failed backup aborts the attempt: no `compaction/*` event is appended, the session history is unchanged, and the command, tool, or panel request reports the failure.
+
+The guard covers every manual entry point: `/compact`, the `compact_now` and `compact_checkpoint` tools, and the Compaction panel's compact and checkpoint actions. Automatic pressure and context-overflow compaction is a safety net rather than a manual request, so it does not take a snapshot. Keep automatic compaction off (the shipped presets do) and treat a manual checkpoint as the quality path.
+
+The guard is configured on the `compaction-basic` row inside the agent preset:
+
+```yaml
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  config:
+    restorePoint:
+      enabled: true
+      keep: 5
+```
+
+The shipped web presets enable it on Windows only (`enabled: !!js process.platform === 'win32'`) and keep five snapshots. Omitted fields default to `label: pre-compaction`, `keep: 0` (every snapshot kept), `timeoutMs: 300000`, and `powershell.exe`. The script is discovered as `tools\linhome-backup.ps1` next to the installation; `snapshotsDir` defaults to `<installation>\snapshots\linhome-recovery`, and `sourceHome` defaults to the live Harness home (`$DSH_HOME`, then `~/.dsh`). Set `backupScript`, `snapshotsDir`, or `sourceHome` explicitly when the installation layout differs, for example in a packaged desktop build. A packaged build must ship `tools\linhome-backup.ps1` inside the installation and point `snapshotsDir` at a writable directory; a missing script or a store the process cannot write aborts manual compaction by design.
+
+`/compact` runs while the agent is idle, but the tools and the panel are invoked from a live turn; the guard still runs the script before the transaction, and the script's own consistency limits apply (see [Threat model](#threat-model)). One guard process serializes its own backups; it is not a cross-process lock.
+
+To disable the guard in an emergency, set `LINHOME_DISABLE_RESTORE_POINT=1` in the environment of the DSH host process and restart it. The guard logs that it is disabled, and manual compaction proceeds without a snapshot. For a permanent change, set `restorePoint.enabled: false` on the `compaction-basic` row in the active preset (the shipped preset or the profile's pinned copy); on a platform without `powershell.exe`, leave it disabled or point `powershell` at a compatible executable. Disabling the guard does not disable compaction itself.
+
+To verify the guard, trigger one manual compaction, then list the snapshot store and confirm a `pre-compaction` snapshot with the expected source path:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\linhome-restore.ps1 -List
+```
+
+`packages/compaction/compaction-basic/tests/restore-point.spec.ts` covers the guard: a failing backup aborts `/compact` and a direct `compactRegion` request without appending a compaction event, while automatic policy stays outside the guard.
+
 ## Threat model
 
 Covered failures:

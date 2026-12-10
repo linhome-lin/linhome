@@ -17,6 +17,9 @@
 /recovery-and-rollback/rotation:
   en: 107e33aa4730b4b4
   zh: b8e68c8bf5cc78a5
+/recovery-and-rollback/pre-compaction-guard:
+  en: 906097ed185debad
+  zh: b21b361e85c0ed7f
 /recovery-and-rollback/threat-model:
   en: f9540a4e7cc423c1
   zh: 22e93f6d5bdd9163
