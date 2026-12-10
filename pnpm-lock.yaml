@@ -978,8 +978,8 @@ importers:
         specifier: 0.35.5
         version: 0.35.5(@types/node@22.20.1)
       tencentcloud-sdk-nodejs-teo:
-        specifier: 4.1.330
-        version: 4.1.330(supports-color@9.4.0)
+        specifier: 4.1.343
+        version: 4.1.343(supports-color@9.4.0)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -1099,8 +1099,8 @@ importers:
         specifier: ^7.8.5
         version: 7.8.5
       tencentcloud-sdk-nodejs-teo:
-        specifier: 4.1.330
-        version: 4.1.330(supports-color@9.4.0)
+        specifier: 4.1.343
+        version: 4.1.343(supports-color@9.4.0)
       tsx:
         specifier: ^4.23.13
         version: 4.23.13
@@ -26372,10 +26372,12 @@ packages:
 
   '@modelcontextprotocol/server-everything@2026.8.31':
     resolution: {integrity: sha512-5U3OZh8Xq0Li4nA26l6uNvV9/1suMDuWSn+NjLZIhzinhMY6N3A4DCrxVecBGPf2PsNFKTEv5krxGPRwzxc7jQ==}
+    deprecated: 'Date-based versions are no longer published. This package has resumed semantic versioning at 1.0.0: install the latest version.'
     hasBin: true
 
   '@modelcontextprotocol/server-filesystem@2026.8.31':
     resolution: {integrity: sha512-kKaFkyAh6oipvc9+EAbJ552JafnMnOq5nzmzWkp1jJdBhTAAGpmIpWihUG1+rfNhmEFM98gUZDdCHCDD4v6a7Q==}
+    deprecated: 'Date-based versions are no longer published. This package has resumed semantic versioning at 1.0.0: install the latest version.'
     hasBin: true
 
   '@modelcontextprotocol/server@2.2.0':
@@ -29715,6 +29717,7 @@ packages:
   glob@13.0.6:
     resolution: {integrity: sha512-Wjlyrolmm8uDpm/ogGyXZXb1Z+Ca2B8NbJwqBVg0axK9GbBeoS7yGV6vjXnYdGm6X53iehEuxxbyiKp8QmN4Vw==}
     engines: {node: 18 || 20 || >=22}
+    deprecated: Old versions of glob are not supported, and contain widely publicized security vulnerabilities, which have been fixed in the current version. Please update. Support for old versions may be purchased (at exorbitant rates) by contacting i@izs.me
 
   glob@7.2.3:
     resolution: {integrity: sha512-nFR0zLpU2YCaRxwoCJvL6UvCH2JFyFVIvwTLsIf21AuHlMskA1hhTdk+LlYJtOlYt9v6dvszD2BGRqBL+iQK9Q==}
@@ -31905,8 +31908,8 @@ packages:
     resolution: {integrity: sha512-FlRJzgFYqSz1blKyN39Jhy/WdK3VuyFkn2+naKJfpwWcSpLF0F9AqSzPAtgorb5/Ezs8sLmFSCuaqFcCw+uIWw==}
     engines: {node: '>=10'}
 
-  tencentcloud-sdk-nodejs-teo@4.1.330:
-    resolution: {integrity: sha512-t23eGzL646ldJMWH/zfdyjsnjDvphYj5ccoKu5nr8ToI1O9u6VVuTHF1fSTlqSZF227qILh8pl/f894BTHIp3w==}
+  tencentcloud-sdk-nodejs-teo@4.1.343:
+    resolution: {integrity: sha512-3/tKMNwlYLZ8+yChYW3W7mBiNdU3rFGLC+i4NPotfp7F/QSqC6t0bLKfDGpKGYtqlY+MEVVFpvp+MkqeoZ2law==}
     engines: {node: '>=10'}
 
   text-decoder@1.2.7:
@@ -40205,7 +40208,7 @@ snapshots:
       - encoding
       - supports-color
 
-  tencentcloud-sdk-nodejs-teo@4.1.330(supports-color@9.4.0):
+  tencentcloud-sdk-nodejs-teo@4.1.343(supports-color@9.4.0):
     dependencies:
       tencentcloud-sdk-nodejs-common: 4.1.220(supports-color@9.4.0)
       tslib: 1.13.0
