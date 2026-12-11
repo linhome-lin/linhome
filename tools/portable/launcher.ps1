@@ -6,24 +6,30 @@ Launch Linhome from a portable directory with its own home.
 .DESCRIPTION
 The launcher resolves the portable root from its own location, creates
 <portable>\home as the DeepSeek Harness home for the launched process, and
-starts the Linhome web UI from an existing Linhome checkout. It never reads or
-writes the machine-wide profiles (no registry, no %APPDATA%), and it refuses to
-start when the requested port is already taken.
+starts the Linhome web UI from the application tree in <portable>\app. It never
+reads or writes the machine-wide profiles (no registry, no %APPDATA%), and it
+refuses to start when the requested port is already taken.
 
-Layout created beside the launcher:
+Layout of a self-contained kit (assembled by tools\portable\pack.ps1):
 
-  Linhome\
+  Linhome-kit\
+    app\                  Linhome application checkout
+    runtime\node.exe      bundled Node.js runtime
     home\                 DSH_HOME for this copy; profiles and sessions live here
     notes\                notes and user files for this copy; not written by Linhome
     tools\portable\       launcher.ps1, launcher.cmd
+    kit.json              assembly record (source commit, versions, sizes)
     launcher.log          transcript of the launcher and the server it starts
 
-The Linhome application itself currently comes from a checkout: either the
-portable root when it contains this checkout, or LINHOME_REPO_ROOT. A portable
-copy of the application (and its Node runtime) is not bundled yet.
+The launcher also runs from a plain checkout. The application is resolved in
+this order: LINHOME_REPO_ROOT when set, <portable>\app when it is a checkout,
+the portable root when it is a checkout, then the nearest ancestor of the
+launcher that is a checkout. A kit therefore needs neither LINHOME_REPO_ROOT nor
+a system Node.js.
 
 Node discovery order: LINHOME_NODE, <portable>\runtime\node.exe,
-%USERPROFILE%\.dsh\dsh-runtimes\**\node.exe, then node.exe on PATH.
+<portable>\runtime\node\node.exe, %USERPROFILE%\.dsh\dsh-runtimes\**\node.exe,
+then node.exe on PATH.
 
 .PARAMETER Port
 TCP port for the web UI on 127.0.0.1. 0 (the default) lets the server pick a
@@ -108,8 +114,8 @@ Options:
 Environment:
   LINHOME_PORTABLE_ROOT  Portable root override; defaults to the checkout root
                          for tools\portable\launcher.ps1, else the script folder.
-  LINHOME_REPO_ROOT      Linhome checkout to launch when the portable root does
-                         not contain one (a copied launcher kit, for example).
+  LINHOME_REPO_ROOT      Optional application override for a plain checkout; a
+                         kit finds its application in <portable>\app without it.
   LINHOME_NODE           node.exe to use before the bundled/PATH lookup.
 
 Exit codes:
@@ -117,7 +123,7 @@ Exit codes:
   1  launcher or server runtime failure
   2  invalid command line
   3  requested port is already in use
-  4  missing prerequisite (Node, Linhome checkout, or CLI entry)
+  4  missing prerequisite (Node, Linhome application, or CLI entry)
 '@
 }
 
@@ -212,6 +218,9 @@ function Resolve-RepoRoot {
     }
     return $override
   }
+  # A self-contained kit keeps the application in <portable>\app.
+  $kitApplication = Join-Path $PortableRoot 'app'
+  if (Test-LinhomeCheckout $kitApplication) { return $kitApplication }
   if (Test-LinhomeCheckout $PortableRoot) { return $PortableRoot }
   $candidate = $OwnDirectory
   for ($level = 0; $level -lt 8; $level++) {
@@ -220,7 +229,7 @@ function Resolve-RepoRoot {
     if (Test-LinhomeCheckout $candidate) { return $candidate }
   }
   throw [System.IO.DirectoryNotFoundException]::new(
-    'no Linhome checkout found; put the portable kit inside a checkout or set LINHOME_REPO_ROOT')
+    'no Linhome application found; expected app\ next to this launcher (a self-contained kit), a checkout containing the launcher, or LINHOME_REPO_ROOT')
 }
 
 function Resolve-Node {
@@ -389,7 +398,7 @@ if ($DryRun.IsPresent) {
   $exitCode = $script:ExitOk
   Write-Output ($script:Name + ': DRY RUN; nothing will be written or started')
   Write-Output ($script:Name + ': portable root: ' + $script:PortableRoot)
-  Write-Output ($script:Name + ': repo root: ' + $script:RepoRoot)
+  Write-Output ($script:Name + ': application root: ' + $script:RepoRoot)
   Write-Output ($script:Name + ': DSH_HOME: ' + $script:HomeDir)
   Write-Output ($script:Name + ': DSH_PROFILE_DIR: ' + $script:ProfileDir)
   Write-Output ($script:Name + ': notes directory: ' + $script:NotesDir)
@@ -419,7 +428,7 @@ try {
   $script:LoggingEnabled = $true
   Write-LauncherLine ('launcher start (powershell ' + $PSVersionTable.PSVersion.ToString() + ')')
   Write-LauncherLine ('portable root: ' + $script:PortableRoot)
-  Write-LauncherLine ('repo root: ' + $script:RepoRoot)
+  Write-LauncherLine ('application root: ' + $script:RepoRoot)
   Write-LauncherLine ('node: ' + $node.Path + ' (' + $node.Source + ', ' + $nodeVersion + ')')
   Write-LauncherLine ('CLI entry: ' + $cli.Entry + ' (' + $cli.Kind + ')')
   Write-LauncherLine ('DSH_HOME: ' + $script:HomeDir)

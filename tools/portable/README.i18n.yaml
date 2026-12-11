@@ -3,23 +3,26 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write tools/portable/README.md
 /portable-linhome:
-  en: d65b886430b51d5e
-  zh: 72b9b2b515253f4d
+  en: 12e9b2d31be18886
+  zh: d1c78e22e256d966
 /portable-linhome/layout:
-  en: 47eb8cdccdc144de
-  zh: f1c475a2aeb5d418
+  en: 349d4a8e4384470b
+  zh: 900e74a84a582d8b
+/portable-linhome/self-contained-kit:
+  en: d80e731060904e0a
+  zh: a1065755a91768c8
 /portable-linhome/prerequisites:
-  en: 01c807f754b2a265
-  zh: c89c12d2976e33ad
+  en: e0851a14d2e39c0a
+  zh: 485e36f89d58dd9f
 /portable-linhome/launching:
-  en: e9c0542f7f1744d0
-  zh: ee4e9425b6bb65d4
+  en: 1fd616687840a2b9
+  zh: de4b3773c7b37c92
 /portable-linhome/what-is-not-portable-yet:
-  en: fce3e711d4494998
-  zh: 0babeb076f3e49dc
+  en: e0265957b87e7380
+  zh: c85eb41381d2fd0b
 /portable-linhome/verify-and-restore-drill:
-  en: bd37282176732e90
-  zh: 19dd7a284da9f881
+  en: b92386ba035c5b8e
+  zh: d899c6dda6e7a599
 /portable-linhome/troubleshooting:
-  en: 282e7904cca92ba9
-  zh: 112b6a488e37a3f1
+  en: b47cc181f091cf56
+  zh: 6982a4b1e97a3fc2
