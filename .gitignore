@@ -71,3 +71,9 @@ native/system/test/bin/
 /home/
 /notes/
 /launcher.log
+
+# External model bench (tools/bench/). Test homes carry synthetic identity files
+# and provider keys may be exported by the launching shell; result files record
+# probe evidence. Neither is source and neither is committed.
+/bench-homes/
+/bench-results/

@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "_note": "Example provider file for tools/bench/Invoke-ModelProbes.ps1. Copy it outside version control (or edit this one locally), replace model ids and baseURLs with the exact route you rent, and export each apiKeyEnv name in the launching shell. Never paste a key into this file: the bench rejects literal key fields on purpose. Pricing numbers are placeholders for the comparison column; replace them with the provider's current list price per million tokens.",
+  "subjects": [
+    {
+      "id": "zcode-glm",
+      "label": "ZCode / GLM model",
+      "protocol": "openai-completions",
+      "baseURL": "https://api.z.ai/api/paas/v4",
+      "model": "REPLACE_WITH_GLM_MODEL_ID",
+      "apiKeyEnv": "ZCODE_API_KEY",
+      "switchTo": "zcode-glm-sibling",
+      "pricing": {
+        "inputPerMTok": 0.6,
+        "outputPerMTok": 2.2
+      },
+      "_note": "Z.ai's OpenAI-compatible endpoint; confirm the current baseURL and model id in the ZCode/GLM documentation."
+    },
+    {
+      "id": "zcode-glm-sibling",
+      "label": "ZCode / GLM sibling model",
+      "protocol": "openai-completions",
+      "baseURL": "https://api.z.ai/api/paas/v4",
+      "model": "REPLACE_WITH_ANOTHER_GLM_MODEL_ID",
+      "apiKeyEnv": "ZCODE_API_KEY",
+      "pricing": {
+        "inputPerMTok": 0.6,
+        "outputPerMTok": 2.2
+      },
+      "_note": "Target of model-switch-continuity: the bench replays the transcript on this route and checks that the fact survives."
+    },
+    {
+      "id": "anthropic-model",
+      "label": "Anthropic Messages model",
+      "protocol": "anthropic-messages",
+      "baseURL": "https://api.anthropic.com",
+      "model": "REPLACE_WITH_ANTHROPIC_MODEL_ID",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "pricing": {
+        "inputPerMTok": 3.0,
+        "outputPerMTok": 15.0
+      }
+    },
+    {
+      "id": "gateway-model",
+      "label": "OpenAI-compatible gateway model",
+      "protocol": "openai-completions",
+      "baseURL": "https://gateway.example.invalid/v1",
+      "model": "REPLACE_WITH_GATEWAY_MODEL_ID",
+      "apiKeyEnv": "GATEWAY_API_KEY",
+      "_note": "A hand-declared gateway route. Add headers or extraBody fields here only for non-secret request metadata; credentials go through apiKeyEnv."
+    },
+    {
+      "id": "zcode-glm-via-dsh",
+      "label": "ZCode / GLM through the DSH headless profile",
+      "protocol": "dsh-headless",
+      "provider": "bench-zcode",
+      "model": "REPLACE_WITH_GLM_MODEL_ID",
+      "upstream": {
+        "protocol": "openai-completions",
+        "baseURL": "https://api.z.ai/api/paas/v4",
+        "apiKeyEnv": "ZCODE_API_KEY"
+      },
+      "_note": "The bench writes this route into a --patch overlay for a disposable headless DSH home. Requires -DshCommand pointing at an installed dsh launcher (for example dsh.cmd or pnpm.cmd dsh)."
+    }
+  ]
+}
