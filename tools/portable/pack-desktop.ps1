@@ -750,7 +750,7 @@ function New-DesktopRecord {
       'Unsigned local test build: no Authenticode signature, no NSIS installer, and no automatic-update feed.',
       'Not qualified for distribution or update publishing.',
       'Copy or move desktop\ as a whole; Linhome.exe needs its resources and dsh runtime beside it.',
-      'Start the application with a --user-data-dir override; the packaged metadata lacks productName, so the default user data path prevents the single-instance lock and the application exits before showing a window. See docs/DESKTOP.md.',
+      'Start the application without a user data override; the packaged manifest names the product Linhome, so Electron derives %APPDATA%\Linhome and the single-instance lock is acquired there. Pass --user-data-dir to keep device preferences beside the kit. See docs/DESKTOP.md.',
       'The build writes only below the checkout apps\desktop\.desktop-build and this target; it does not write %USERPROFILE%\.dsh.'
     )
   }

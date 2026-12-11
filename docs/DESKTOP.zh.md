@@ -61,12 +61,10 @@ D:\Linhome-kit\
 
 ```powershell
 $env:DSH_HOME = 'D:\Linhome-kit\desktop-home'
-& 'D:\Linhome-kit\desktop\Linhome.exe' --user-data-dir='D:\Linhome-kit\desktop-user-data'
+& 'D:\Linhome-kit\desktop\Linhome.exe'
 ```
 
-把 `DSH_HOME` 指向这一份副本的目录：profile、会话、凭据和桌面插件 profile 都落在那里，与 Web UI 完全一致。用户数据目录也指向工具包下的扁平路径：快捷键覆盖、窗口状态、缓存和日志等设备偏好都保存在那里，与 `DSH_HOME` 相互独立。
-
-本构建必须传入 `--user-data-dir`。打包后的应用元数据带有作用域包名 `@deepseek-ai/dsh-desktop` 而没有 `productName`，因此 Electron 把用户数据目录推导为 `%APPDATA%\@deepseek-ai\dsh-desktop` 下的嵌套路径；在该位置获取单实例锁会失败，应用会在显示窗口前立即以退出码 0 退出。扁平的用数据目录可以避开该失败，同时让设备偏好留在工具包旁边。长期修复属于打包元数据，本构建不做该改动。
+把 `DSH_HOME` 指向这一份副本的目录：profile、会话、凭据和桌面插件 profile 都落在那里，与 Web UI 完全一致。打包后的应用清单把产品名声明为 `Linhome`，因此 Electron 把应用名设为 `Linhome`，把默认用户数据目录推导为 `%APPDATA%\Linhome`，在该目录获取单实例锁并显示窗口。快捷键覆盖、窗口状态、缓存和日志等设备偏好保存在该目录下，与 `DSH_HOME` 相互独立。需要把设备偏好放在工具包旁边而不是 Windows 用户配置目录时，传入 `--user-data-dir=<目录>`。
 
 未设置 `DSH_HOME` 时，应用使用 `%USERPROFILE%\.dsh`，这会把测试副本与已安装实例混在一起。首次启动会创建 home 和 `desktop` profile、显示窗口，并可能因为操作系统和杀毒软件扫描新文件而较慢。关闭窗口即停止应用；不会留下运行中的服务器。
 
@@ -81,7 +79,7 @@ $env:DSH_HOME = 'D:\Linhome-kit\desktop-home'
 - **未获得分发资格。** 没有发布签名、没有等效的公证、没有更新验证，也没有可复现构建声明。仅用于本地评估和 smoke 测试。
 - **仅限 Windows x64。** 仓库可以打包 macOS 和其他 Windows 架构，但本 fork 既没有相应宿主机也没有凭据来验证它们，而且 `pack-desktop.ps1` 只构建 `win-x64`。
 
-**参考宿主机实测：** 这次成功的打包运行耗时 16.3 分钟（976 秒），产出 1,104.4 MB、7,995 个文件的目录树；`Linhome.exe` 为 235.1 MB。该次运行包含 100 秒的 Electron 下载以及首次的 primary-runtime 与 npm 依赖闭包下载。此前一次失败尝试已经完成了本次增量调用的仓库构建，在冷 checkout 上该阶段还要多花约五分钟。
+**参考宿主机实测：** 这次成功的打包运行耗时 16.3 分钟（976 秒），产出 1,104.4 MB、7,995 个文件的目录树；`Linhome.exe` 为 235.1 MB。该次运行包含 100 秒的 Electron 下载以及首次的 primary-runtime 与 npm 依赖闭包下载。此前一次失败尝试已经完成了本次增量调用的仓库构建，在冷 checkout 上该阶段还要多花约五分钟。之后在打包产品身份修复后进行的暖缓存重建耗时 9.5 分钟（567 秒），产出的目录树大小与文件数不变。
 
 ## 故障排查
 
@@ -91,6 +89,6 @@ $env:DSH_HOME = 'D:\Linhome-kit\desktop-home'
 - `... owns the application ID and declares "...", but this build expects "com.linhome.app"`：编辑 `apps\desktop\.env.windows`，不要从 shell 覆盖；打包加载器刻意忽略环境中的发布变量。
 - 编译安装器框架时出现 `Win32Exception`：安装带 x64 工具集的 Visual Studio C++ Build Tools 和 Windows SDK。
 - `CS1617: Invalid option "14.0" for /langversion`：当前 .NET SDK 低于 10；安装 .NET 10 SDK 并传入 `-DotnetRoot`。
-- 应用在一秒内以退出码 0 退出且没有窗口：默认用户数据目录由作用域包名推导而来；按上文用 `--user-data-dir=<扁平目录>` 启动。
+- 应用在一秒内以退出码 0 退出且没有窗口：另一个副本已经持有 `%APPDATA%\Linhome` 下的单实例锁，关闭它后重试。若确认没有其他副本仍反复退出，用 `--user-data-dir=<临时目录>` 启动一次以排除用户数据目录不可写，并查看 `%APPDATA%\Linhome\logs` 下的 Electron 崩溃报告。
 - 构建失败会留下证据：重试前先读 `apps\desktop\.desktop-build\logs\pack-desktop-<timestamp>.log` 末尾和失败运行的 `events.jsonl`。host bundle 等长阶段在完成前不打印任何内容，因此日志安静并不代表构建挂起。
 - 仅为调整暂存通常不需要重跑完整构建；传 `-SkipBuild` 以重新暂存现有产物。

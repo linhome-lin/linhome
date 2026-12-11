@@ -61,12 +61,10 @@ D:\Linhome-kit\
 
 ```powershell
 $env:DSH_HOME = 'D:\Linhome-kit\desktop-home'
-& 'D:\Linhome-kit\desktop\Linhome.exe' --user-data-dir='D:\Linhome-kit\desktop-user-data'
+& 'D:\Linhome-kit\desktop\Linhome.exe'
 ```
 
-Point `DSH_HOME` at a directory for this copy: profiles, sessions, credentials, and the desktop plugin profile land there, exactly as the Web UI does. Point the user data directory at a flat path under the kit as well: device preferences such as shortcut overrides, window state, caches, and logs stay there, independently of `DSH_HOME`.
-
-`--user-data-dir` is required by this build. The packaged application metadata carries the scoped package name `@deepseek-ai/dsh-desktop` and no `productName`, so Electron derives a nested user data directory under `%APPDATA%\@deepseek-ai\dsh-desktop`; acquiring the single-instance lock in that location fails, and the application quits immediately with exit code 0 before showing a window. A flat user data directory avoids the failure, and it also keeps device preferences beside the kit. The durable fix belongs in the packaging metadata, which this build does not change.
+Point `DSH_HOME` at a directory for this copy: profiles, sessions, credentials, and the desktop plugin profile land there, exactly as the Web UI does. The packaged application manifest names the product `Linhome`, so Electron sets the application name to `Linhome`, derives the default user data directory `%APPDATA%\Linhome`, acquires the single-instance lock there, and shows the window. Device preferences such as shortcut overrides, window state, caches, and logs stay under that directory, independently of `DSH_HOME`. Pass `--user-data-dir=<directory>` when those preferences must live beside the kit instead of in the Windows profile directory.
 
 Without `DSH_HOME` the application uses `%USERPROFILE%\.dsh`, which would mix a test copy with an existing installation. A first start creates the home and the `desktop` profile, shows the window, and may take longer while the operating system and antivirus scan the new files. Close the window to stop the application; no server is left running.
 
@@ -81,7 +79,7 @@ The build is deliberately unsigned and local:
 - **Not qualified for distribution.** No release signing, no notarization equivalent, no update qualification, and no reproducible-build claim. Use it for local evaluation and smoke testing only.
 - **Windows x64 only.** The repository can package macOS and other Windows architectures, but this fork has neither the hosts nor the credentials to qualify them, and `pack-desktop.ps1` builds only `win-x64`.
 
-**Measured on the reference host:** the successful packaging run took 16.3 minutes (976 seconds) and produced a 1,104.4 MB tree in 7,995 files; `Linhome.exe` is 235.1 MB. The run included a 100-second Electron download and the first-run primary-runtime and npm-closure downloads. An earlier failed attempt had already completed the repository build that this run invoked incrementally, and that stage accounts for about five more minutes on a cold checkout.
+**Measured on the reference host:** the successful packaging run took 16.3 minutes (976 seconds) and produced a 1,104.4 MB tree in 7,995 files; `Linhome.exe` is 235.1 MB. The run included a 100-second Electron download and the first-run primary-runtime and npm-closure downloads. An earlier failed attempt had already completed the repository build that this run invoked incrementally, and that stage accounts for about five more minutes on a cold checkout. A later warm-cache rebuild of the same tree, with the packaged product identity fixed, took 9.5 minutes (567 seconds) and reproduced the same tree size and file count.
 
 ## Troubleshooting
 
@@ -91,6 +89,6 @@ The build is deliberately unsigned and local:
 - `... owns the application ID and declares "...", but this build expects "com.linhome.app"`: edit `apps\desktop\.env.windows` instead of overriding it from the shell; the packaging loader deliberately ignores ambient release variables.
 - `Win32Exception` while compiling the installer frame: install the Visual Studio C++ Build Tools with the x64 toolset and a Windows SDK.
 - `CS1617: Invalid option "14.0" for /langversion`: the active .NET SDK is older than 10; install the .NET 10 SDK and pass `-DotnetRoot`.
-- The application exits within a second with exit code 0 and no window: the default user data directory derives from the scoped package name; start it with `--user-data-dir=<flat directory>` as shown above.
+- The application exits within a second with exit code 0 and no window: another copy already owns the single-instance lock in `%APPDATA%\Linhome`; close it and retry. If the exit repeats with no other copy running, start once with `--user-data-dir=<scratch directory>` to rule out an unwritable user data directory, and read the Electron crash reports under `%APPDATA%\Linhome\logs`.
 - A failed build leaves evidence: read the last lines of `apps\desktop\.desktop-build\logs\pack-desktop-<timestamp>.log` and the failing run's `events.jsonl` before retrying. Long stages such as the host bundle print nothing until they finish, so a quiet log is not a hung build.
 - Re-running the full build is usually unnecessary for staging changes; pass `-SkipBuild` to re-stage the existing artifact.
