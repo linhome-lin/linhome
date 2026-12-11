@@ -3,14 +3,17 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write tools/portable/README.md
 /portable-linhome:
-  en: 12e9b2d31be18886
-  zh: d1c78e22e256d966
+  en: 4d2ea4bb0ce01cac
+  zh: 90ec8cf87a05be60
 /portable-linhome/layout:
   en: 349d4a8e4384470b
   zh: 900e74a84a582d8b
 /portable-linhome/self-contained-kit:
   en: d80e731060904e0a
   zh: a1065755a91768c8
+/portable-linhome/optional-desktop-application:
+  en: 374d04f747370dea
+  zh: 3d35fd6c14fb2778
 /portable-linhome/prerequisites:
   en: e0851a14d2e39c0a
   zh: 485e36f89d58dd9f
@@ -18,8 +21,8 @@
   en: 1fd616687840a2b9
   zh: de4b3773c7b37c92
 /portable-linhome/what-is-not-portable-yet:
-  en: e0265957b87e7380
-  zh: c85eb41381d2fd0b
+  en: 6bf8633a029ccfc6
+  zh: 528ba4cd18c38a60
 /portable-linhome/verify-and-restore-drill:
   en: b92386ba035c5b8e
   zh: d899c6dda6e7a599

@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-The portable launcher is the portable-home layer of Linhome: one directory that can be copied elsewhere, launched without installing Linhome and without writing to `%APPDATA%` or the registry, and that keeps all of its DeepSeek Harness user data in its own `home\`. [pack.ps1](pack.ps1) extends that layer into a self-contained kit that also carries the application checkout and its own Node.js runtime, so a copied kit needs neither `LINHOME_REPO_ROOT` nor a system Node.js. The launcher starts the web UI; it does not package the Electron desktop application.
+The portable launcher is the portable-home layer of Linhome: one directory that can be copied elsewhere, launched without installing Linhome and without writing to `%APPDATA%` or the registry, and that keeps all of its DeepSeek Harness user data in its own `home\`. [pack.ps1](pack.ps1) extends that layer into a self-contained kit that also carries the application checkout and its own Node.js runtime, so a copied kit needs neither `LINHOME_REPO_ROOT` nor a system Node.js. The launcher starts the web UI; the Electron desktop application is a separate optional layer that [pack-desktop.ps1](pack-desktop.ps1) builds into the same kit root, described in [the desktop guide](../../docs/DESKTOP.md).
 
 ## Layout
 
@@ -27,6 +27,8 @@ Linhome-kit\
   runtime\node.exe          bundled Node.js runtime
   home\                     DSH_HOME for this copy; profiles and sessions live here
   notes\                    notes and user files for this copy; never written by Linhome
+  desktop\                  optional unsigned Electron desktop application
+  desktop.json              desktop build and staging record
   launcher.log              transcript of the launcher and the server it starts
   kit.json                  assembly record: source commit, versions, sizes
   README-KIT.txt            start instructions and layout
@@ -51,6 +53,16 @@ The checkout copy uses `robocopy /E /XJ` and excludes `.git`, `snapshots`, `tool
 `runtime\node.exe` is copied from the Node.js the repository uses, in discovery order `LINHOME_NODE`, a `node.exe` below `%USERPROFILE%\.dsh\dsh-runtimes\`, then `node.exe` on `PATH`. `pack.ps1` runs the copied binary once, records its version, and copies DLLs from the source directory only when the binary cannot start alone.
 
 `kit.json` records the format version, product version, source repository, commit, branch and dirty flag, bundled Node version and source, dependency-closure source and size, and the assembly time. `README-KIT.txt` carries the start command and layout for a reader who does not open JSON. Assembly of a built checkout produces a kit of roughly 1.2 GB.
+
+## Optional desktop application
+
+`pack-desktop.ps1` builds the unsigned Windows x64 Electron desktop application and stages it into `<target>\desktop` with its record in `<target>\desktop.json`; the kit's `app\`, `runtime\`, `home\`, and launcher stay unchanged. Both scripts default to `D:\Linhome-kit`, so one kit root can carry the web layer and the desktop layer:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\portable\pack-desktop.ps1
+```
+
+The desktop build has its own toolchain and network prerequisites, needs a checkout rather than an assembled kit, and produces an unsigned local test build without an installer or automatic updates. [The desktop guide](../../docs/DESKTOP.md) owns its prerequisites, options, output layout, and limits.
 
 ## Prerequisites
 
@@ -80,7 +92,7 @@ Environment overrides: `LINHOME_PORTABLE_ROOT` relocates the portable root, whic
 
 ## What is not portable yet
 
-- The Electron desktop application is still installed and packaged separately. Only the web UI is launched here.
+- The Electron desktop application is not launched by the portable launcher. `pack-desktop.ps1` builds and stages it into `desktop\`, and starting it is a separate action; only the web UI is launched here.
 - The kit is Windows x64 only: the launcher is Windows PowerShell and `runtime\node.exe` is a Windows executable.
 - Model access is not portable: `home\.credentials.yaml` or the environment must carry a DeepSeek API key for each copy, and the network is required. Model weights are never part of Linhome.
 - Shared agent configuration still resolves outside the kit: user-global instructions and skills under `DSH_AGENTS_HOME` (default `~\.agents`) and the host shell environment. `home\` and `notes\` do not contain them.

@@ -44,6 +44,10 @@ pnpm dsh web
 
 `pnpm run build` 会准备仓库产物。`pnpm dsh web` 会直接使用这些已构建产物，不会重新构建。
 
+### 以桌面应用运行
+
+同一份 checkout 可以生成未签名的 Windows x64 Electron 应用。[tools/portable/pack-desktop.ps1](tools/portable/pack-desktop.ps1) 负责构建并把它暂存到便携工具包；[桌面应用](docs/DESKTOP.zh.md)说明前置条件、命令、输出布局，以及未签名本地构建的限制。
+
 ## 社区与支持
 
 - 通过 [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions) 提交反馈或 bug 报告。

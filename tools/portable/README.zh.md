@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-便携启动器是 Linhome 的便携 home 层：一个可以整体复制到别处运行的目录，无需安装 Linhome，不写入 `%APPDATA%` 或注册表，并把全部 DeepSeek Harness 用户数据放在自己的 `home\` 中。[pack.ps1](pack.ps1) 把这一层扩展为自包含工具包：它同时携带应用 checkout 和自己的 Node.js 运行时，因此复制后的工具包既不需要 `LINHOME_REPO_ROOT`，也不需要系统 Node.js。启动器只启动 Web UI，不打包 Electron 桌面应用。
+便携启动器是 Linhome 的便携 home 层：一个可以整体复制到别处运行的目录，无需安装 Linhome，不写入 `%APPDATA%` 或注册表，并把全部 DeepSeek Harness 用户数据放在自己的 `home\` 中。[pack.ps1](pack.ps1) 把这一层扩展为自包含工具包：它同时携带应用 checkout 和自己的 Node.js 运行时，因此复制后的工具包既不需要 `LINHOME_REPO_ROOT`，也不需要系统 Node.js。启动器只启动 Web UI；Electron 桌面应用是另一层可选项，由 [pack-desktop.ps1](pack-desktop.ps1) 构建到同一工具包根目录，详见[桌面应用指南](../../docs/DESKTOP.zh.md)。
 
 ## 目录布局
 
@@ -27,6 +27,8 @@ Linhome-kit\
   runtime\node.exe          bundled Node.js runtime
   home\                     DSH_HOME for this copy; profiles and sessions live here
   notes\                    notes and user files for this copy; never written by Linhome
+  desktop\                  optional unsigned Electron desktop application
+  desktop.json              desktop build and staging record
   launcher.log              transcript of the launcher and the server it starts
   kit.json                  assembly record: source commit, versions, sizes
   README-KIT.txt            start instructions and layout
@@ -51,6 +53,16 @@ checkout 副本使用 `robocopy /E /XJ`，排除 `.git`、`snapshots`、`tools\t
 `runtime\node.exe` 从仓库使用的 Node.js 复制，发现顺序为 `LINHOME_NODE`、`%USERPROFILE%\.dsh\dsh-runtimes\` 下的 `node.exe`，然后是 `PATH` 中的 `node.exe`。`pack.ps1` 会运行一次复制后的二进制、记录其版本，并且仅当二进制无法单独启动时才复制源目录中的 DLL。
 
 `kit.json` 记录格式版本、产品版本、源仓库、提交、分支与脏标记、捆绑的 Node 版本与来源、依赖闭包的来源与大小，以及组装时间。`README-KIT.txt` 为不打开 JSON 的读者列出启动命令与布局。组装一个已构建的 checkout 会得到约 1.2 GB 的工具包。
+
+## 可选的桌面应用
+
+`pack-desktop.ps1` 构建未签名的 Windows x64 Electron 桌面应用，并把它暂存到 `<target>\desktop`、把记录写入 `<target>\desktop.json`；工具包的 `app\`、`runtime\`、`home\` 和启动器保持不变。两个脚本默认都使用 `D:\Linhome-kit`，因此同一个工具包根目录可以同时承载 web 层和桌面层：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\portable\pack-desktop.ps1
+```
+
+桌面构建有自己的工具链和网络前置条件，需要 checkout 而不是已组装的工具包，并生成未签名的本地测试构建，不含安装器或自动更新。[桌面应用指南](../../docs/DESKTOP.zh.md)负责其前置条件、选项、输出布局与限制。
 
 ## 前置条件
 
@@ -80,7 +92,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\portable\launcher.
 
 ## 尚未便携的部分
 
-- Electron 桌面应用仍单独安装和打包。这里只启动 Web UI。
+- Electron 桌面应用不由便携启动器启动。`pack-desktop.ps1` 把它构建并暂存到 `desktop\`，启动它是单独的操作；这里只启动 Web UI。
 - 工具包仅限 Windows x64：启动器是 Windows PowerShell，`runtime\node.exe` 是 Windows 可执行文件。
 - 模型访问不可便携：每个副本都需要在 `home\.credentials.yaml` 或环境中配置 DeepSeek API key，并且需要网络。模型权重从不属于 Linhome。
 - 共享 agent 配置仍在工具目录之外解析：`DSH_AGENTS_HOME`（默认 `~\.agents`）下的用户级指令与技能，以及宿主机 shell 环境。`home\` 和 `notes\` 不包含它们。

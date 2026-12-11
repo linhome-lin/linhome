@@ -1,0 +1,25 @@
+# Bilingual-pair consistency record for DESKTOP.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/DESKTOP.md
+/desktop-application:
+  en: 6e7e77f3778417eb
+  zh: ddc53179420c6ad2
+/desktop-application/prerequisites:
+  en: ec9c21254ea60211
+  zh: b78d5aa3b8fa274e
+/desktop-application/build-and-stage:
+  en: bf84dea07cf8814b
+  zh: ac1821c45b09eaab
+/desktop-application/output-layout:
+  en: f4cb89989bf6c4ee
+  zh: 9d3f1b0ce4e02fab
+/desktop-application/start-it:
+  en: 8e9ab10d4bfd23a6
+  zh: 67778cef6ecd138a
+/desktop-application/unsigned-status:
+  en: 06e7b1cc3460a40c
+  zh: d90f124494133827
+/desktop-application/troubleshooting:
+  en: 09857819876db04e
+  zh: 231c2295cef747be

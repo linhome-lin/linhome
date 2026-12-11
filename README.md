@@ -40,6 +40,10 @@ pnpm dsh web
 
 `pnpm run build` prepares the repository artifacts. `pnpm dsh web` uses those built artifacts without rebuilding.
 
+### Run as the desktop application
+
+The same checkout can produce an unsigned Windows x64 Electron application. [tools/portable/pack-desktop.ps1](tools/portable/pack-desktop.ps1) builds and stages it into a portable kit; [Desktop application](docs/DESKTOP.md) covers the prerequisites, the command, the output layout, and the limits of an unsigned local build.
+
 ## Community and support
 
 - Submit feedback or bug reports through [GitHub Discussions](https://github.com/deepseek-ai/deepseek-harness/discussions).
