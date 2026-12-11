@@ -1,0 +1,52 @@
+# Bilingual-pair consistency record for THREE-ROOMS.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/THREE-ROOMS.md
+/three-rooms:
+  en: fee67188380d2b76
+  zh: 32de5c3759ef99e6
+/three-rooms/layout:
+  en: 71db8622e2f17f1f
+  zh: fd81d67764ccbcd1
+/three-rooms/the-three-rooms:
+  en: 377027d07dc7ad2c
+  zh: 3ee053fba168bd14
+/three-rooms/the-three-rooms/home:
+  en: b0ecd8f8b5c6fcdc
+  zh: 65b9bf901c02f2a2
+/three-rooms/the-three-rooms/clinic:
+  en: d77837ed321c3b6a
+  zh: 598ec41b13961160
+/three-rooms/the-three-rooms/workshop:
+  en: b56227cf5f6b36ba
+  zh: 6e04a7cd2b501678
+/three-rooms/isolation-and-threat-model:
+  en: c2cf65618cd7f240
+  zh: 0eac5fa2f7a62ea4
+/three-rooms/repairing-the-home-from-the-clinic:
+  en: 63fcb61a56869618
+  zh: c5170b8a5ac62516
+/three-rooms/why-the-workshop-is-disposable:
+  en: 896ed7413a00d0c1
+  zh: 259de3093ca14b04
+/three-rooms/relation-to-the-portable-launcher:
+  en: 2028ba17f862c7ee
+  zh: 470750af50c4d6bd
+/three-rooms/adding-a-fourth-room:
+  en: 8d06732b73de43aa
+  zh: 0a95f08e1f5d55e6
+/three-rooms/commands:
+  en: 478081e17a9d3856
+  zh: 0a536311dcc080ca
+/three-rooms/ports:
+  en: 7b586320903515a9
+  zh: 1ddf78a244c36291
+/three-rooms/exit-codes:
+  en: ed9dff9b3b4f6f45
+  zh: 5b2be917608449fd
+/three-rooms/tests:
+  en: 288190d34c4950d2
+  zh: d9faa476b5ad52eb
+/three-rooms/related:
+  en: 169b82cc3a399309
+  zh: 9bda46ec30d81425
