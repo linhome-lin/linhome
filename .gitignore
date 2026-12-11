@@ -77,3 +77,8 @@ native/system/test/bin/
 # probe evidence. Neither is source and neither is committed.
 /bench-homes/
 /bench-results/
+
+# Three rooms (tools/rooms/). The default room base is this checkout, so each
+# room's isolated DSH home, logs, markers, and repair snapshots live here and are
+# never committed.
+/rooms/
