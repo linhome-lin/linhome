@@ -1,6 +1,7 @@
 import { readInstallerLocales } from '../scripts/installer-locales.mjs'
 import { tmpdir } from 'node:os'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Arch, Platform } from 'electron-builder'
 import { AppInfo, Packager } from 'app-builder-lib'
 import { expandMacro } from 'app-builder-lib/out/util/macroExpander.js'
@@ -100,6 +101,42 @@ describe('installer preparation preserves application dependencies', () => {
       DSH_DESKTOP_UNSIGNED: '1',
     }, 'win32', 'x64')
     expect(config.artifactName).toBe('deepseek-harness-${version}-${os}-${arch}-unsigned.${ext}')
+  })
+
+  it('writes the product name into the packaged manifest without renaming the package', async () => {
+    const { createTransformer } = await import('app-builder-lib/out/fileTransformer.js') as unknown as {
+      createTransformer: (
+        sourceDirectory: string,
+        configuration: object,
+        extraMetadata: object,
+      ) => (file: string) => Promise<string | null>
+    }
+    const { createElectronBuilderConfig } = await import('../scripts/electron-builder-config.mjs')
+    const config = createElectronBuilderConfig({
+      DSH_DESKTOP_APP_ID: 'com.example.installer',
+      DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN: 'https://policy.example.com',
+      DSH_DESKTOP_MANDATORY_UPDATE_CONFIG: JSON.stringify({ allowedAuthOrigins: ['https://login.example.com'] }),
+      DSH_DESKTOP_TARGET_PLATFORM: 'win32',
+      DSH_DESKTOP_TARGET_ARCH: 'x64',
+      DSH_DESKTOP_UNSIGNED: '1',
+    }, 'win32', 'x64')
+    expect(config.productName).toBe('Linhome')
+    expect(config.extraMetadata.productName).toBe('Linhome')
+    // electron-builder merges extraMetadata into the manifest it packages; Electron reads
+    // app.name from that manifest and derives its default userData directory from it.
+    const directory = mkdtempSync(join(tmpdir(), 'linhome-packaged-manifest-'))
+    try {
+      const manifest = join(directory, 'package.json')
+      writeFileSync(manifest, readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+      const transformed = await createTransformer(directory, config, config.extraMetadata)(manifest)
+      expect(transformed).not.toBeNull()
+      const packaged = JSON.parse(transformed!) as { name?: string; productName?: string }
+      // The internal npm package keeps its scoped name; only the Electron identity changes.
+      expect(packaged.name).toBe('@deepseek-ai/dsh-desktop')
+      expect(packaged.productName).toBe('Linhome')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 
   it('packages every preload entry point the shell loads', async () => {
