@@ -45,4 +45,11 @@
       - 'button "如何使用: 创造模式"': 如何使用
       - 'button "查看配置: 创造模式"': 查看配置
   - heading "自定义" [level=3]
+  - list:
+    - listitem:
+      - 'button "设为新任务默认: Recovery chat"':
+        - text: Recovery chat 自定义
+        - code: recovery
+        - text: Repair a degraded Linhome installation with shell, file, and background-job tools only.
+      - 'button "查看配置: Recovery chat"': 查看配置
   - button "让 Agent 帮我创建预设模式"

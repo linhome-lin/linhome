@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/RECOVERY.md
 /recovery-and-rollback:
-  en: 8a1ad2291c98b90d
-  zh: 941686bd6d218bc1
+  en: fe637ba6bf113282
+  zh: ea3e60cbe9d44882
 /recovery-and-rollback/snapshot-layout:
   en: ec07c85ab896aae4
   zh: 60aef5af11426ed5
@@ -18,8 +18,8 @@
   en: 107e33aa4730b4b4
   zh: b8e68c8bf5cc78a5
 /recovery-and-rollback/pre-compaction-guard:
-  en: 906097ed185debad
-  zh: b21b361e85c0ed7f
+  en: 4f5f244d12582e1e
+  zh: 389a3d1b247cfe0c
 /recovery-and-rollback/threat-model:
   en: f9540a4e7cc423c1
   zh: 22e93f6d5bdd9163

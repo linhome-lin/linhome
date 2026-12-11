@@ -1,0 +1,34 @@
+# Bilingual-pair consistency record for RECOVERY-CHAT.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/RECOVERY-CHAT.md
+/recovery-chat:
+  en: 98ec5ea7d4223e13
+  zh: d35c08aad68363f4
+/recovery-chat/what-it-mounts:
+  en: 3f1c9031e20588aa
+  zh: 388bb98d7eea932e
+/recovery-chat/when-to-use-it:
+  en: 105301929acf90d5
+  zh: 8745091b46cbcdc6
+/recovery-chat/start-it:
+  en: 876d6970acb45e57
+  zh: a190bda520bfff35
+/recovery-chat/start-it/a-running-web-install:
+  en: 73272d3824631f04
+  zh: 75bd0de2563601ca
+/recovery-chat/start-it/a-profile-that-will-not-boot:
+  en: 52a6c74d0ec68d11
+  zh: a9579052a7d96e7e
+/recovery-chat/start-it/one-boot-default:
+  en: f83a365bd78032bd
+  zh: 5fce43f7db9c89d8
+/recovery-chat/what-it-can-repair:
+  en: ee1d9de5f89748b1
+  zh: 9a681e0ffeab201b
+/recovery-chat/limits-and-blockers:
+  en: a6b7893e976a01d6
+  zh: 5ea95f7def669c11
+/recovery-chat/verify-the-fallback:
+  en: fde3c677a64ef8f0
+  zh: 669901563860f984

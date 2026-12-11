@@ -1,0 +1,12 @@
+# One-boot overlay for the recovery chat: make the shipped `recovery` agent
+# preset the new-task default for the process that receives it. The preset
+# itself is shipped by @deepseek-ai/dsh-web-app; this file only selects it.
+#
+#   pnpm dsh rescue --from-default-profile web --patch tools/portable/recovery.patch.yml
+#
+# A default saved earlier in Web Settings outranks this overlay, because the
+# registry resolves `selectedDefault` before `default`; change the saved
+# default in Settings when this file appears to have no effect.
+- id: agent-preset-registry
+  config:
+    default: recovery

@@ -2,7 +2,7 @@
 
 English | [中文](RECOVERY.zh.md)
 
-Linhome's recovery tooling creates a verified restore point before a risky operation and puts it back after a failure. [tools/linhome-backup.ps1](../tools/linhome-backup.ps1) and [tools/linhome-restore.ps1](../tools/linhome-restore.ps1) are Windows PowerShell 5.1 scripts that use only built-in cmdlets; [tools/tests/Test-LinhomeRecovery.ps1](../tools/tests/Test-LinhomeRecovery.ps1) exercises them end to end.
+Linhome's recovery tooling creates a verified restore point before a risky operation and puts it back after a failure. [tools/linhome-backup.ps1](../tools/linhome-backup.ps1) and [tools/linhome-restore.ps1](../tools/linhome-restore.ps1) are Windows PowerShell 5.1 scripts that use only built-in cmdlets; [tools/tests/Test-LinhomeRecovery.ps1](../tools/tests/Test-LinhomeRecovery.ps1) exercises them end to end. A chat that drives this tooling from inside a running install is the [recovery chat](RECOVERY-CHAT.md).
 
 The default source home is `$env:DSH_HOME` when it is set, otherwise `<repository>\home`. The default snapshot store is `<repository>\snapshots\linhome-recovery`; it is a gitignored subdirectory because the repository's `snapshots\` tree itself holds tracked replay fixtures.
 
@@ -94,7 +94,7 @@ The guard is configured on the `compaction-basic` row inside the agent preset:
       keep: 5
 ```
 
-The shipped web presets enable it on Windows only (`enabled: !!js process.platform === 'win32'`) and keep five snapshots. Omitted fields default to `label: pre-compaction`, `keep: 0` (every snapshot kept), `timeoutMs: 300000`, and `powershell.exe`. The script is discovered as `tools\linhome-backup.ps1` next to the installation; `snapshotsDir` defaults to `<installation>\snapshots\linhome-recovery`, and `sourceHome` defaults to the live Harness home (`$DSH_HOME`, then `~/.dsh`). Set `backupScript`, `snapshotsDir`, or `sourceHome` explicitly when the installation layout differs, for example in a packaged desktop build. A packaged build must ship `tools\linhome-backup.ps1` inside the installation and point `snapshotsDir` at a writable directory; a missing script or a store the process cannot write aborts manual compaction by design.
+The shipped presets that mount `compaction-basic` enable it on Windows only (`enabled: !!js process.platform === 'win32'`) and keep five snapshots. Omitted fields default to `label: pre-compaction`, `keep: 0` (every snapshot kept), `timeoutMs: 300000`, and `powershell.exe`. The script is discovered as `tools\linhome-backup.ps1` next to the installation; `snapshotsDir` defaults to `<installation>\snapshots\linhome-recovery`, and `sourceHome` defaults to the live Harness home (`$DSH_HOME`, then `~/.dsh`). Set `backupScript`, `snapshotsDir`, or `sourceHome` explicitly when the installation layout differs, for example in a packaged desktop build. A packaged build must ship `tools\linhome-backup.ps1` inside the installation and point `snapshotsDir` at a writable directory; a missing script or a store the process cannot write aborts manual compaction by design.
 
 `/compact` runs while the agent is idle, but the tools and the panel are invoked from a live turn; the guard still runs the script before the transaction, and the script's own consistency limits apply (see [Threat model](#threat-model)). One guard process serializes its own backups; it is not a cross-process lock.
 

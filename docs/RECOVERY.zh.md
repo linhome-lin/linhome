@@ -2,7 +2,7 @@
 
 [English](RECOVERY.md) | 中文
 
-Linhome 的恢复工具会在风险操作前创建一个经过校验的还原点，并在失败后把它恢复回来。[tools/linhome-backup.ps1](../tools/linhome-backup.ps1) 与 [tools/linhome-restore.ps1](../tools/linhome-restore.ps1) 是 Windows PowerShell 5.1 脚本，只使用内置 cmdlet；[tools/tests/Test-LinhomeRecovery.ps1](../tools/tests/Test-LinhomeRecovery.ps1) 对它们做端到端测试。
+Linhome 的恢复工具会在风险操作前创建一个经过校验的还原点，并在失败后把它恢复回来。[tools/linhome-backup.ps1](../tools/linhome-backup.ps1) 与 [tools/linhome-restore.ps1](../tools/linhome-restore.ps1) 是 Windows PowerShell 5.1 脚本，只使用内置 cmdlet；[tools/tests/Test-LinhomeRecovery.ps1](../tools/tests/Test-LinhomeRecovery.ps1) 对它们做端到端测试。在运行中的安装内部驱动这套工具的对话是[恢复对话](RECOVERY-CHAT.zh.md)。
 
 源 home 默认是设置后的 `$env:DSH_HOME`，否则是 `<repository>\home`。快照存储默认是 `<repository>\snapshots\linhome-recovery`；它是被 git 忽略的子目录，因为仓库自带的 `snapshots\` 树本身存放受版本控制的回放 fixtures。
 
@@ -94,7 +94,7 @@ Linhome 在每次**手动**上下文压缩之前都会创建一个经过校验�
       keep: 5
 ```
 
-随附的 Web 预设只在 Windows 上启用它（`enabled: !!js process.platform === 'win32'`），并保留五份快照。省略的字段默认是 `label: pre-compaction`、`keep: 0`（保留每一份快照）、`timeoutMs: 300000` 与 `powershell.exe`。脚本按安装目录旁的 `tools\linhome-backup.ps1` 查找；`snapshotsDir` 默认是 `<installation>\snapshots\linhome-recovery`，`sourceHome` 默认是运行中的 Harness home（先 `$DSH_HOME`，再 `~/.dsh`）。安装布局不同时（例如打包后的桌面构建），请显式设置 `backupScript`、`snapshotsDir` 或 `sourceHome`。打包构建必须把 `tools\linhome-backup.ps1` 放进安装目录，并把 `snapshotsDir` 指向可写目录；脚本缺失或存储不可写时，手动压缩会按设计被中止。
+挂载 `compaction-basic` 的随附预设只在 Windows 上启用它（`enabled: !!js process.platform === 'win32'`），并保留五份快照。省略的字段默认是 `label: pre-compaction`、`keep: 0`（保留每一份快照）、`timeoutMs: 300000` 与 `powershell.exe`。脚本按安装目录旁的 `tools\linhome-backup.ps1` 查找；`snapshotsDir` 默认是 `<installation>\snapshots\linhome-recovery`，`sourceHome` 默认是运行中的 Harness home（先 `$DSH_HOME`，再 `~/.dsh`）。安装布局不同时（例如打包后的桌面构建），请显式设置 `backupScript`、`snapshotsDir` 或 `sourceHome`。打包构建必须把 `tools\linhome-backup.ps1` 放进安装目录，并把 `snapshotsDir` 指向可写目录；脚本缺失或存储不可写时，手动压缩会按设计被中止。
 
 `/compact` 在 agent 空闲时运行，而工具与面板在活动回合内调用；保护仍然在事务之前运行脚本，脚本自身的一致性限制同样适用（见[威胁模型](#threat-model)）。一个保护进程只串行化自己的备份，它不是跨进程锁。
 
