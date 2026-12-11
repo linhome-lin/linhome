@@ -1,7 +1,7 @@
 {
     "version":  1,
     "algorithm":  "sha256",
-    "generatedAtUtc":  "2026-12-11T21:28:56Z",
+    "generatedAtUtc":  "2026-12-11T21:40:32Z",
     "roots":  [
                   "AGENTS.md",
                   "CLAUDE.md",
@@ -126,6 +126,8 @@
                   "docs/i18n/translation-prompt.md":  "c9c75afabe8070d3e27caa182fd14164bb8b8d8764f3720fbaab45caf5f2fca3",
                   "docs/i18n/translation-rules.md":  "4ce7dfea77c4a4bbab5f466820e3d8e471029ff024e22a90892eb451f8e01f48",
                   "docs/i18n/translation-rules.zh.md":  "35fc48f26868a45965824c61f38e87f15d6a8a45a4a4818e4136230ccfcd035e",
+                  "docs/JOURNAL-SEGMENTS.md":  "05c9d4d57c83d4bf60e0ef2fc53ae3b7cc82cb9ac307669a946e54985ac74fa1",
+                  "docs/JOURNAL-SEGMENTS.zh.md":  "8c3f9d1171b5e14cff1a4f00b9a809537c591cece219971b074866f6dcdbe90f",
                   "docs/MODEL-BENCH.md":  "da3df4cd4af3d106e41f6180bca94bc407d1b9c4f1d07ebd526d16888b3ef005",
                   "docs/module-graph.md":  "552a0863166b9471a9b68d348f8312d0a4311e1a686a5f5995ba42b4e4dea58c",
                   "docs/module-graph.zh.md":  "b5bbefe877926653d98a5208596b7886a85ba9a6ebc7b2779721bd26582fe5cc",
