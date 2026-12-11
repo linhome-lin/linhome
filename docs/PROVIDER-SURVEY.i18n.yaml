@@ -1,0 +1,67 @@
+# Bilingual-pair consistency record for PROVIDER-SURVEY.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/PROVIDER-SURVEY.md
+/provider-survey-for-the-external-model-bench:
+  en: abd207f3d896d85d
+  zh: e6e3c3aada4e823d
+/provider-survey-for-the-external-model-bench/scope-and-method:
+  en: 7529c8618c13eb0e
+  zh: 90c127156eebff88
+/provider-survey-for-the-external-model-bench/how-the-bench-attaches-a-provider:
+  en: 9436945533dc2b73
+  zh: e795c85947e2b76d
+/provider-survey-for-the-external-model-bench/providers:
+  en: 66a4eddb5c2bb254
+  zh: 3c97b376ddbf7721
+/provider-survey-for-the-external-model-bench/providers/deepseek:
+  en: 962e94e8b893a7c8
+  zh: 823778818ac5725f
+/provider-survey-for-the-external-model-bench/providers/zhipu-glm-z-ai-and-zcode:
+  en: 60e87768cfb8ebba
+  zh: 92e2befb3bde4dc6
+/provider-survey-for-the-external-model-bench/providers/alibaba-qwen-dashscope-model-studio:
+  en: 48e434ca3f53d095
+  zh: ed584d295d64ed3a
+/provider-survey-for-the-external-model-bench/providers/moonshot-kimi:
+  en: 2e43685454a1ea03
+  zh: ce3fe00ea985ac5d
+/provider-survey-for-the-external-model-bench/providers/minimax:
+  en: abdaca7034e2f48f
+  zh: ece5836f00f385a5
+/provider-survey-for-the-external-model-bench/providers/baidu-ernie:
+  en: b45e45c15b847562
+  zh: 11faf5e48fd457ad
+/provider-survey-for-the-external-model-bench/providers/openai:
+  en: 987aed45632fd153
+  zh: d971513d52264e11
+/provider-survey-for-the-external-model-bench/providers/anthropic:
+  en: 757b9399935e8c6a
+  zh: 3f03bdcc95c03966
+/provider-survey-for-the-external-model-bench/providers/google-gemini:
+  en: c04a813c564f0a47
+  zh: 12ccc711881d5f86
+/provider-survey-for-the-external-model-bench/providers/mistral:
+  en: 2a7e902f131b7f20
+  zh: afa0b7583b11cd31
+/provider-survey-for-the-external-model-bench/providers/xai-grok:
+  en: c0ea6957e85f015d
+  zh: 597d37fceca7af88
+/provider-survey-for-the-external-model-bench/providers/open-weight-models-for-12-24-gb-cards:
+  en: 6d106fb2027bcf80
+  zh: 76085f3f0cc1eb64
+/provider-survey-for-the-external-model-bench/comparison:
+  en: 885f18d82d97f478
+  zh: de7a80c45cd7a9f7
+/provider-survey-for-the-external-model-bench/first-three-tests:
+  en: 500345e5d1a9a591
+  zh: 0cff578d89647ed7
+/provider-survey-for-the-external-model-bench/do-not-test-yet:
+  en: 21e8304ad0cd04e9
+  zh: a99a070a3a529642
+/provider-survey-for-the-external-model-bench/what-remains-unverified:
+  en: f46fbeb9ffc39ae3
+  zh: 1cf8e96302a3bbcc
+/provider-survey-for-the-external-model-bench/sources:
+  en: d6bcf82bfd0ee041
+  zh: 7b8dca0a75875563
