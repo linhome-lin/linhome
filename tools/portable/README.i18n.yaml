@@ -1,0 +1,25 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write tools/portable/README.md
+/portable-linhome:
+  en: d65b886430b51d5e
+  zh: 72b9b2b515253f4d
+/portable-linhome/layout:
+  en: 47eb8cdccdc144de
+  zh: f1c475a2aeb5d418
+/portable-linhome/prerequisites:
+  en: 01c807f754b2a265
+  zh: c89c12d2976e33ad
+/portable-linhome/launching:
+  en: e9c0542f7f1744d0
+  zh: ee4e9425b6bb65d4
+/portable-linhome/what-is-not-portable-yet:
+  en: fce3e711d4494998
+  zh: 0babeb076f3e49dc
+/portable-linhome/verify-and-restore-drill:
+  en: bd37282176732e90
+  zh: 19dd7a284da9f881
+/portable-linhome/troubleshooting:
+  en: 282e7904cca92ba9
+  zh: 112b6a488e37a3f1
