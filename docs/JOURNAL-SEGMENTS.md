@@ -1,5 +1,7 @@
 # Journal segments: one logical journal, many physical volumes
 
+English | [中文](JOURNAL-SEGMENTS.zh.md)
+
 Status: prototype proposal and offline archiver. The running Harness still writes and reads one physical file per session; nothing in this document is wired into the live reader or writer yet.
 
 This document defines how a v4 session journal can be split into bounded physical volume files plus a table-of-contents manifest without losing a byte, why the current append-only writer makes that safe, and what the persistence seam and reader must grow before the live product can use the layout. The accompanying tools are [segment-journal.ps1](../tools/journal/segment-journal.ps1) (segment, verify, stitch), its offline codec [journal-codec.mjs](../tools/journal/journal-codec.mjs), and the end-to-end suite [Test-JournalSegments.ps1](../tools/tests/Test-JournalSegments.ps1).

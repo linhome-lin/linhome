@@ -1,0 +1,40 @@
+# Bilingual-pair consistency record for JOURNAL-SEGMENTS.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/JOURNAL-SEGMENTS.md
+/journal-segments-one-logical-journal-many-physical-volumes:
+  en: 1f4019981fdaab41
+  zh: bbcc56b2dfb6b6d2
+/journal-segments-one-logical-journal-many-physical-volumes/why-segments:
+  en: 13450656bed640df
+  zh: 7cac2b8c27e45937
+/journal-segments-one-logical-journal-many-physical-volumes/what-one-v4-journal-is-today:
+  en: ad07e56a9175c811
+  zh: 50bec711863d4677
+/journal-segments-one-logical-journal-many-physical-volumes/safe-segment-boundaries:
+  en: 98e90d56d05a9afe
+  zh: e17eb53a626179b1
+/journal-segments-one-logical-journal-many-physical-volumes/archive-layout-and-manifest:
+  en: c976a83723981387
+  zh: afe3afb489a124b2
+/journal-segments-one-logical-journal-many-physical-volumes/segment-verify-stitch:
+  en: a44941b623fa271b
+  zh: a443edfa1ca946bc
+/journal-segments-one-logical-journal-many-physical-volumes/sqlite-as-a-derived-index:
+  en: effaac66c2ef574d
+  zh: a84024bee9926ebc
+/journal-segments-one-logical-journal-many-physical-volumes/short-life-and-summary-layer:
+  en: 7a48e3a8b00293f0
+  zh: 8cb1ccb2b7215fa1
+/journal-segments-one-logical-journal-many-physical-volumes/what-the-dsh-reader-must-change-later:
+  en: fc2f90afc64f6261
+  zh: e91c040670c866e4
+/journal-segments-one-logical-journal-many-physical-volumes/next-integration-step:
+  en: 3c3d5f58fb2afb6c
+  zh: 67fed3482ff67308
+/journal-segments-one-logical-journal-many-physical-volumes/prototype-verification:
+  en: dced5a766c2f2ed7
+  zh: f0baed62bb6aa70d
+/journal-segments-one-logical-journal-many-physical-volumes/limitations:
+  en: 65176484af95ce48
+  zh: 65b2992b9bcef85e
