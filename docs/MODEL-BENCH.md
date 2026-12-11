@@ -1,5 +1,7 @@
 # External model bench
 
+English | [中文](MODEL-BENCH.zh.md)
+
 The external model bench evaluates providers and models that are not the home line's own brains, without letting them near the live Harness home. It creates a disposable DSH test home with a synthetic identity, sends the same subjectivity probe suite to rented models, records latency, tokens, and estimated cost, and stops the whole subject with one validated kill. The bench itself is offline-testable and costs nothing until an operator adds API keys.
 
 **The rule: test only external, killable subjects; never the live home.** A subject is an external program or an isolated DSH home created by [`New-TestHome.ps1`](../tools/bench/New-TestHome.ps1). The live `$DSH_HOME` (by default `%USERPROFILE%\.dsh`) is a guard input, never a target: the scripts refuse a test home, kit source, providers file, or results directory that is, contains, or lies inside the live home or the live shared agents root.

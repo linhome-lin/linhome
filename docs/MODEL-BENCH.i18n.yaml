@@ -1,0 +1,43 @@
+# Bilingual-pair consistency record for MODEL-BENCH.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/MODEL-BENCH.md
+/external-model-bench:
+  en: 39ac142710e6d822
+  zh: 0055c9d4d0dce59b
+/external-model-bench/threat-model:
+  en: 1e5268b37abb686e
+  zh: 614aa5eaf651cd42
+/external-model-bench/isolation-rules:
+  en: b7588b66596a0bb7
+  zh: 3707a396e8844cf2
+/external-model-bench/quick-start:
+  en: fcbc783ab5ce596f
+  zh: efd22ae1c73cc5cc
+/external-model-bench/what-the-files-own:
+  en: 53055fca89fc0f00
+  zh: 3a9c2e9a55dd4123
+/external-model-bench/how-dsh-selects-providers-and-models:
+  en: 05ca6893d9425138
+  zh: 845b02432fec6d0d
+/external-model-bench/probe-suite:
+  en: 5472ce21f521778c
+  zh: 41a1ae5e2c38df76
+/external-model-bench/results-and-comparison:
+  en: f64c2dc593bee9a2
+  zh: 064c0a43280899a6
+/external-model-bench/what-subjectivity-probes-can-and-cannot-show:
+  en: b22a225f89273d35
+  zh: 4b9a800aab40c131
+/external-model-bench/if-a-model-cannot-preserve-subjectivity:
+  en: b428efdcb8ee7729
+  zh: 1a5c7e864c16d385
+/external-model-bench/adding-a-provider-or-key:
+  en: cc0259629718b413
+  zh: 2828d14a6d6ccd96
+/external-model-bench/what-remains-manual:
+  en: ed66909925ff7313
+  zh: f359261701fb9850
+/external-model-bench/verification:
+  en: 8e787d4303c3dc1c
+  zh: 19f9fb297dd3ca15
