@@ -1,7 +1,7 @@
 {
     "version":  1,
     "algorithm":  "sha256",
-    "generatedAtUtc":  "2026-12-11T22:27:45Z",
+    "generatedAtUtc":  "2026-12-12T00:16:20Z",
     "roots":  [
                   "AGENTS.md",
                   "CLAUDE.md",
@@ -111,6 +111,7 @@
                   "docs/DESKTOP.zh.md":  "9c3a42cf2df017d6024675bb7cd530dd2e4c03d0223a3f4f755396dfd11845a8",
                   "docs/development.md":  "bbaace67c223bbd8fce9b86bc9197a68600ccc82f130484fc0f017bb5a06d5d7",
                   "docs/development.zh.md":  "0eb5ce53889453acbb10e4afd25ac8f4cbfe72b4bccade5e807f7cb104c6c3cb",
+                  "docs/ELEVATED-BROKER.md":  "733362023c92df19d56e41c70a2e721397f1f8df7889e5110140be6690c67d55",
                   "docs/event-producer-consumer.md":  "0069b3389bc6c9cdd0c50ca65121a68418d391bb156f90d2a4cab51b684a0cf3",
                   "docs/event-producer-consumer.zh.md":  "185013c7a3ac3d1a22ba409fe44cb653626d48c3f35d327328e88e095cff8273",
                   "docs/experimental-persistence-catalog.md":  "0773f2c794b3383f83f1160e6f553d27ce67a3c7dd12a06f396eb2e7f47e0a3e",
