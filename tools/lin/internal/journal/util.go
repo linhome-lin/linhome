@@ -11,7 +11,9 @@ import (
 )
 
 // Version is the tool version recorded in archives and printed by the CLI.
-const Version = "0.2.0"
+// 0.3.0 (M2) writes the current v4 first-class tool-role message shape:
+// tool/result source.callId equals message.toolCallId.
+const Version = "0.3.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

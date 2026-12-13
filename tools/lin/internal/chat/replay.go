@@ -85,12 +85,16 @@ type userEventData struct {
 	ID      string                `json:"id"`
 }
 
-// messageSource is the durable message source metadata.
+// messageSource is the durable message source metadata. The v4 reader requires
+// a tool-role message's source to carry the callId of its tool/call row
+// (session-format-v3-to-v4 `assertV4ToolResultMessage`: source.callId must
+// equal message.toolCallId), so CallID participates in the wire shape.
 type messageSource struct {
 	Kind        string `json:"kind"`
 	Provider    string `json:"provider,omitempty"`
 	Model       string `json:"model,omitempty"`
 	Form        string `json:"form,omitempty"`
+	CallID      string `json:"callId,omitempty"`
 	ReplayState any    `json:"replayState,omitempty"`
 }
 

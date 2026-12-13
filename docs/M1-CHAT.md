@@ -265,3 +265,14 @@ rows + turn/end.)
 4. Jobs and subagents, then schedule/skills/todo, then the memory/VS sidecars (M2 plan).
 5. If the journal writer is to replace M0 single-file archives later, adopt the segment layout
    for chat sessions too (manifest + frame-aligned volumes).
+
+## M2 update (branch `lin/m2-coexistence`)
+
+Item 1 above was delivered in M2: the installed Harness reader/writer accept a `lin`-written v4
+journal (including the resume-side `checkSessionLog` validation), `lin journal verify` +
+`lin chat --resume` load and append to a real DSH journal, and a two-process drill proves the two
+writers exclude each other on the same kernel lease in both directions. One writer change was
+required: a v4 `tool/result` message must carry `source.callId` equal to `message.toolCallId`
+(M1 wrote only `toolCallId`). The tool version is `0.3.0` on that branch. Evidence, the results
+matrix, and the remaining gaps before a shared live home are in
+[M2-COEXISTENCE.md](M2-COEXISTENCE.md).

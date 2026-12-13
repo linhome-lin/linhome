@@ -1,7 +1,7 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling + M1 workshop chat)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module contains two milestones on branch `lin/m1-chat` (tool version `0.2.0`):
+This module contains three milestones on branch `lin/m2-coexistence` (tool version `0.3.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -9,6 +9,12 @@ This module contains two milestones on branch `lin/m1-chat` (tool version `0.2.0
   Anthropic-compatible Messages gateway, six native tools, a **v4 journal writer** with
   crash repair and the app's cross-process write lease, session resume, a line-oriented UI,
   and the `--headless --json` NDJSON projection.
+- **M2 — coexistence drill.** The installed DeepSeek Harness reads (and write-opens) a
+  `lin`-written v4 journal, `lin` verifies and resumes a real DSH-written journal and appends
+  to it, and the two implementations contend on the same kernel write lease in both
+  directions. Evidence and the remaining gaps live in
+  [docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md); the offline harness is
+  [`tools/m2/`](../m2/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -18,6 +24,11 @@ gateway wire, and event shapes are taken from the DSH source contracts
 (`packages/session/session-persistence-jsonl/src/`, `packages/core/session/src/`,
 `packages/llm/llm-deepseek/src/`, `packages/bundle/headless/src/json-stream.ts`) and the
 milestone record is [docs/M1-CHAT.md](../../docs/M1-CHAT.md).
+
+The M2 drill imports the **shipped** DSH modules from the installed app tree read-only
+(`@deepseek-ai/dsh-session-persistence-jsonl`'s persistence service, `@deepseek-ai/dsh-session`'s
+`checkSessionLog`, and the kernel-backed `SessionWriteLease`) and runs them over temp copies
+only. It does not need `dsh web` or the `dsh` CLI, and it makes no provider call.
 
 **No live home is written by anything here.** `lin chat` refuses a workshop home that overlaps
 `DSH_HOME` or this line's live home (`C:\Linhome\home`); journal writes additionally apply the
@@ -120,15 +131,19 @@ representative two-step turn with one tool call:
 | 6 | `request/context` | `{provider, model}` |
 | 7 | `assistant/message` | committed content, `usage` (incl. `cacheReadTokens`), compact `stream`, replay envelope in `source.replayState` |
 | 8 | `tool/call` | `{turn, step, callId, name, arguments}` (arguments are the raw JSON string) |
-| 9 | `tool/result` | `surfaceOp: "append"`, `sourceEventSeqs: [callSeq]`, error metadata when the tool failed |
+| 9 | `tool/result` | first-class tool-role message: `role: "tool"`, `source: {kind: "tool", callId}`, `toolCallId` equal to that callId, text content; `surfaceOp: "append"`, `sourceEventSeqs: [callSeq]`, error metadata when the tool failed |
 | 10 | `step/end` | |
 | 11 | `step/start` … repeat 5–10 … `step/end` | |
 | 12 | `turn/end` | `{kind: completed}`, `{kind: max-tokens}`, `{kind: error, error}`, or `{kind: aborted, reason}` |
 
-Message payloads follow the v4 shapes observed in the app's headless-profile session fixture
-(`user/message`, `assistant/message` with `usage`/`stream`/`replayState`, `tool/result` with
-`sourceEventSeqs`). Full acceptance of a `lin`-written session by the **DSH reader** has not been
-drilled yet; see [what is not implemented](#what-is-not-implemented-in-m1).
+Message payloads follow the current v4 shapes (`user/message`, `assistant/message` with
+`usage`/`stream`/`replayState`, `tool/result` with `sourceEventSeqs`). As of M2, the **DSH
+reader accepts a `lin`-written session**, including the resume-side `checkSessionLog` validation
+and a DSH write-open + append — see
+[docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md). The one writer change that made this
+true: a v4 `tool/result` message must carry a tool source whose `callId` equals the message's
+`toolCallId` (`format v4 tool/result at seq N requires toolCallId matching its tool source` from
+`session-format-v3-to-v4/src/tool-role.ts`); M1 wrote only `toolCallId`.
 
 ## Journal writer contract
 
@@ -294,15 +309,33 @@ committed assistant text and `[tool]` activity lines.
    has no cost meter. Keep tasks short until the `--max-turns` bound and failure handling have
    been exercised against the real endpoint.
 
-## What is not implemented in M1
+## M2: coexistence drill
+
+```powershell
+# from the repo root; offline, copy-only, no provider spend
+& .\tools\m2\run-m2-acceptance.ps1
+
+# individual drills
+& .\tools\m2\run-m2-acceptance.ps1 -Only reader    # lin -> shipped DSH reader/writer
+& .\tools\m2\run-m2-acceptance.ps1 -Only reverse   # real DSH journal -> lin resume -> DSH read
+& .\tools\m2\run-m2-acceptance.ps1 -Only lease     # cross-process lease, both directions
+& .\tools\m2\run-m2-acceptance.ps1 -Only gate      # gofmt / go vet / go test -short
+```
+
+`linmock.exe` (built from `cmd/linmock`) is the loopback Messages endpoint that drives `lin chat`
+with the M1 mock scripts; it reuses `internal/mockllm`, never contacts a provider, and is only a
+development helper.
+
+## What is not implemented in M1/M2
 
 Deliberately out of this slice (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list and
 the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI styling,
 compaction/checkpoint tools, memory injection, skills, schedules, jobs, subagents, web
-search/fetch, images/attachments, provider retries/backoff, DSH journal interop drill (DSH
-reading a `lin`-written session, and vice versa), and cross-implementation lease contention
-against a live DSH process. The journal format, lease identity, and message payload shapes follow
-the documented DSH contracts, but byte-for-byte adoption by DSH is **not yet proven**.
+search/fetch, images/attachments, and provider retries/backoff. The DSH journal interop drill and
+the cross-implementation lease drill were delivered in M2 (see
+[docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); what M2 leaves open is the end-to-end
+DSH **web UI** resume of a `lin` session in a shared live home — the UI/preset layer, not the
+journal, write path, or lease, which are proven.
 
 ---
 
@@ -455,6 +488,10 @@ cd tools\lin
 go test ./...            # unit + end-to-end + read-only copies of the live journals
 go test ./... -short     # skips the live-journal copies
 go test ./cmd/lin -run TestRealJournalCopiesReadOnly -v
+
+# M2 coexistence tests (skip automatically when the DSH install / Node are absent)
+$env:DSH_APP='C:\Linhome\app'; $env:LINHOME_NODE='C:\Linhome\runtime\node.exe'
+go test ./internal/journal -run 'TestM2' -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -478,6 +515,11 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
 - **tools:** workspace confinement (relative/absolute/symlink), read/write/edit, grep/glob,
   shell allowlist accept/deny matrix, an actual read-only PowerShell command round trip, and
   environment scrubbing of `DEEPSEEK_API_KEY`.
+- **M2 coexistence (`internal/journal/m2_coexistence_test.go`):** the shipped DSH reader accepts
+  a Go-written journal and the resume-side session model, the shipped DSH writer write-opens and
+  appends to it, and the Go writer and the shipped DSH lease exclude each other across processes
+  in both directions, including takeover after a killed holder. These tests drive the Node
+  harness in [`tools/m2/`](../m2/README.md) and skip without an installed DSH tree and Node.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -488,6 +530,7 @@ root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\session
 ```text
 tools/lin/
   cmd/lin/                     CLI: journal commands, chat command, exit codes, reports
+  cmd/linmock/                 offline loopback Messages endpoint for the M2 drill (dev helper)
   internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
                                v4 writer, Windows named-semaphore / POSIX flock lease, layout
   internal/gateway/            DeepSeek Messages wire client: request projection, SSE parser,

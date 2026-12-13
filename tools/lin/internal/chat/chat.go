@@ -581,7 +581,9 @@ func (runner *Runner) executeTools(ctx context.Context, turn, step int, calls []
 		}
 		resultData := toolResultEventData{Turn: turn, Step: step}
 		resultData.Message.Role = "tool"
-		resultData.Message.Source = messageSource{Kind: "tool"}
+		// The current v4 reader requires the tool-role message's source to name
+		// the call it answers: source.callId === message.toolCallId.
+		resultData.Message.Source = messageSource{Kind: "tool", CallID: call.ID}
 		resultData.Message.ToolCallID = call.ID
 		resultData.Message.Content = []messageContentBlock{{Type: "text", Text: result.Text}}
 		resultData.Message.IsError = result.IsError

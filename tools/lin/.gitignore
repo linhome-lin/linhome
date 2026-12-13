@@ -1,6 +1,8 @@
 # lin build artifacts
 /lin
 /lin.exe
+/linmock
+/linmock.exe
 
 # default isolated workshop home (never the live DSH home)
 /.lin-home/
