@@ -1,0 +1,50 @@
+package journal
+
+import "fmt"
+
+// UsageError is an invalid-input / usage condition. The CLI maps it to exit
+// code 2, matching the PowerShell archiver's "invalid input" code.
+type UsageError struct{ msg string }
+
+func (e *UsageError) Error() string { return e.msg }
+
+// DataError is a verification or data-integrity condition. The CLI maps it to
+// exit code 3, matching the PowerShell archiver's "verification/data failure".
+type DataError struct{ msg string }
+
+func (e *DataError) Error() string { return e.msg }
+
+// RefusalError is a safety-rule refusal. The CLI maps it to exit code 4.
+type RefusalError struct{ msg string }
+
+func (e *RefusalError) Error() string { return e.msg }
+
+func usagef(format string, args ...any) error {
+	return &UsageError{msg: fmt.Sprintf(format, args...)}
+}
+
+func dataf(format string, args ...any) error {
+	return &DataError{msg: fmt.Sprintf(format, args...)}
+}
+
+func refusef(format string, args ...any) error {
+	return &RefusalError{msg: fmt.Sprintf(format, args...)}
+}
+
+// IsUsage reports whether err is a usage / invalid-input error.
+func IsUsage(err error) bool {
+	_, ok := err.(*UsageError)
+	return ok
+}
+
+// IsData reports whether err is a verification / data-integrity error.
+func IsData(err error) bool {
+	_, ok := err.(*DataError)
+	return ok
+}
+
+// IsRefusal reports whether err is a safety-rule refusal.
+func IsRefusal(err error) bool {
+	_, ok := err.(*RefusalError)
+	return ok
+}

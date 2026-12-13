@@ -6,6 +6,8 @@ Status: prototype proposal and offline archiver. The running Harness still write
 
 This document defines how a v4 session journal can be split into bounded physical volume files plus a table-of-contents manifest without losing a byte, why the current append-only writer makes that safe, and what the persistence seam and reader must grow before the live product can use the layout. The accompanying tools are [segment-journal.ps1](../tools/journal/segment-journal.ps1) (segment, verify, stitch), its offline codec [journal-codec.mjs](../tools/journal/journal-codec.mjs), and the end-to-end suite [Test-JournalSegments.ps1](../tools/tests/Test-JournalSegments.ps1).
 
+A Go port of the same contract, `lin journal inspect|verify|segment|stitch`, lives in [tools/lin](../tools/lin/); its milestone note and byte-for-byte parity evidence against this prototype are in [M0-JOURNAL.md](M0-JOURNAL.md).
+
 ## Why segments
 
 A session journal is append-only for its whole life, so it grows without bound: years of history in one artifact also means one file to copy, one file to hash, one file whose torn tail forces a full rewrite when repaired, and one seek-free scan for every read. Splitting the same logical journal into bounded volumes keeps the durable representation simple and verifiable while bounding each unit of copy, backup, hashing, and repair.

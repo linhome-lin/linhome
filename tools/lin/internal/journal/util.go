@@ -1,0 +1,95 @@
+package journal
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Version is the tool version recorded in archives and printed by the CLI.
+const Version = "0.1.0"
+
+// createdAtLayout matches the .NET round-trip ("o") format used by the
+// PowerShell archiver for manifest.createdAt.
+const createdAtLayout = "2006-01-02T15:04:05.0000000Z"
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func sha256File(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func int64ptr(value int64) *int64 { return &value }
+
+// DetectEncoding derives the journal encoding from the file suffix, the same
+// rule the PowerShell archiver uses.
+func DetectEncoding(path string) (string, error) {
+	name := strings.ToLower(filepath.Base(path))
+	switch {
+	case strings.HasSuffix(name, ".jsonl.zstd"):
+		return EncodingZstd, nil
+	case strings.HasSuffix(name, ".jsonl"):
+		return EncodingNone, nil
+	}
+	return "", usagef("input is not a v4 session journal (expected *.jsonl or *.jsonl.zstd): %s", filepath.Base(path))
+}
+
+// FormatTimestamp renders an epoch-millisecond timestamp as RFC 3339 in UTC.
+func FormatTimestamp(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// writeFileDurable writes a file and fsyncs it before returning.
+func writeFileDurable(path string, data []byte, perm os.FileMode) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+// copyFile copies src to a new file dst (which must not exist) and fsyncs it.
+func copyFile(src, dst string) error {
+	input, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(output, input); err != nil {
+		output.Close()
+		return err
+	}
+	if err := output.Sync(); err != nil {
+		output.Close()
+		return err
+	}
+	return output.Close()
+}
