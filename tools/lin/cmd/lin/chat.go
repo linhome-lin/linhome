@@ -7,19 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/linhome/lin/internal/chat"
-	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
-	"github.com/linhome/lin/internal/local"
-	"github.com/linhome/lin/internal/memory"
 )
 
 const chatUsage = `lin chat — M1 workshop chat (isolated home, v4 journal, DeepSeek Messages wire)
@@ -145,39 +139,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitOK
 	}
 	jsonRequested := hasChatFlag(args, "json")
-	flags, err := parseFlags(args, map[string]flagSpec{
-		"home":                       {kind: flagValue},
-		"workspace":                  {kind: flagValue},
-		"model":                      {kind: flagValue},
-		"provider":                   {kind: flagValue},
-		"agent-preset":               {kind: flagValue},
-		"permission-preset":          {kind: flagValue},
-		"title":                      {kind: flagValue},
-		"session-id":                 {kind: flagValue},
-		"headless":                   {kind: flagBool},
-		"json":                       {kind: flagBool},
-		"max-turns":                  {kind: flagValue},
-		"max-tokens":                 {kind: flagValue},
-		"effort":                     {kind: flagValue},
-		"base-url":                   {kind: flagValue},
-		"local-cache-root":           {kind: flagValue},
-		"fallback-remote":            {kind: flagBool},
-		"fallback-base-url":          {kind: flagValue},
-		"fallback-model":             {kind: flagValue},
-		"cache-control":              {kind: flagBool},
-		"memory-db":                  {kind: flagValue},
-		"memory-write":               {kind: flagBool},
-		"memory-space":               {kind: flagValue},
-		"memory-inject-bytes":        {kind: flagValue},
-		"compact-auto":               {kind: flagBool},
-		"compact-context-window":     {kind: flagValue},
-		"compact-threshold-ratio":    {kind: flagValue},
-		"compact-headroom-tokens":    {kind: flagValue},
-		"compact-retain-ratio":       {kind: flagValue},
-		"compact-retain-tokens":      {kind: flagValue},
-		"compact-max-summary-tokens": {kind: flagValue},
-		"compact-keep-snapshots":     {kind: flagValue},
-	})
+	flags, err := parseFlags(args, chatFlagSpecs())
 	if err != nil {
 		return chatUsageFailure(stdout, stderr, jsonRequested, err)
 	}
@@ -191,169 +153,11 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	home := strings.TrimSpace(flags.values["home"])
-	if home == "" {
-		home = strings.TrimSpace(os.Getenv("LIN_HOME"))
+	config, setup, err := buildChatConfig(flags)
+	if err != nil {
+		return fail(chatConfigExitCode(err), err.Error())
 	}
-	if home == "" {
-		workingDirectory, err := os.Getwd()
-		if err != nil {
-			return fail(exitRuntime, fmt.Sprintf("resolve current directory: %v", err))
-		}
-		home = filepath.Join(workingDirectory, ".lin-home")
-	}
-	// Resolve the effective endpoint before the credential check: a loopback
-	// base URL is a local inference server, which has no API key to send.
-	baseURL := strings.TrimSpace(flags.values["base-url"])
-	if baseURL == "" {
-		baseURL = strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL"))
-	}
-	if baseURL == "" {
-		baseURL = chat.DefaultBaseURL
-	}
-	provider := strings.TrimSpace(flags.values["provider"])
-	localRoute := strings.EqualFold(provider, "local") || strings.EqualFold(provider, local.LocalRouteName)
-	remoteAPIKey := os.Getenv("DEEPSEEK_API_KEY")
-	apiKey := remoteAPIKey
-	if localRoute {
-		if !gateway.IsLoopbackBaseURL(baseURL) {
-			return fail(exitUsage, fmt.Sprintf("--provider local needs a loopback --base-url (127.0.0.1 or localhost); got %q", baseURL))
-		}
-		// The local route is a process on this machine: it has no credential to
-		// send and the remote key must not be read for it.
-		apiKey = ""
-		provider = local.LocalRouteName
-	} else if strings.TrimSpace(apiKey) == "" && !gateway.IsLoopbackBaseURL(baseURL) {
-		return fail(exitUsage, "DEEPSEEK_API_KEY is not set; the workshop gateway only reads the key from that environment variable")
-	}
-	effort := flags.values["effort"]
-	if effort == "" {
-		effort = chat.DefaultEffort
-	}
-	switch effort {
-	case gateway.EffortOff, gateway.EffortLow, gateway.EffortHigh, gateway.EffortMax:
-	default:
-		return fail(exitUsage, fmt.Sprintf("--effort must be off, low, high, or max (got %q)", effort))
-	}
-	maxTurns := int64(chat.DefaultMaxSteps)
-	if value, present := flags.values["max-turns"]; present {
-		maxTurns, err = parsePositiveInteger("--max-turns", value)
-		if err != nil {
-			return fail(exitUsage, err.Error())
-		}
-	}
-	maxTokens := int64(chat.DefaultMaxTokens)
-	if value, present := flags.values["max-tokens"]; present {
-		maxTokens, err = parsePositiveInteger("--max-tokens", value)
-		if err != nil {
-			return fail(exitUsage, err.Error())
-		}
-	}
-
-	config := chat.Config{
-		Home:             home,
-		Workspace:        flags.values["workspace"],
-		Model:            flags.values["model"],
-		Provider:         provider,
-		BaseURL:          baseURL,
-		APIKey:           apiKey,
-		Effort:           effort,
-		MaxTokens:        int(maxTokens),
-		MaxSteps:         int(maxTurns),
-		SessionID:        flags.values["session-id"],
-		AgentPreset:      flags.values["agent-preset"],
-		PermissionPreset: flags.values["permission-preset"],
-		Title:            flags.values["title"],
-		CacheControl:     flags.bools["cache-control"],
-	}
-	memoryPath := strings.TrimSpace(flags.values["memory-db"])
-	memoryWrite := flags.bools["memory-write"]
-	memorySpace := strings.TrimSpace(flags.values["memory-space"])
-	injectBytes := memory.DefaultInjectMaxBytes
-	if value, present := flags.values["memory-inject-bytes"]; present {
-		parsed, parseErr := parseNonNegativeInteger("--memory-inject-bytes", value)
-		if parseErr != nil {
-			return fail(exitUsage, parseErr.Error())
-		}
-		injectBytes = int(parsed)
-	}
-	if memoryPath == "" {
-		candidate := filepath.Join(home, "memory.sqlite3")
-		if memoryWrite || fileExists(candidate) {
-			memoryPath = candidate
-		}
-	}
-	if memoryPath != "" {
-		config.Memory = &chat.MemoryConfig{
-			Path:           memoryPath,
-			Write:          memoryWrite,
-			Space:          memorySpace,
-			InjectMaxBytes: injectBytes,
-		}
-	} else if memorySpace != "" || flags.values["memory-inject-bytes"] != "" {
-		return fail(exitUsage, "--memory-space and --memory-inject-bytes need a memory store (--memory-db, or <home>/memory.sqlite3 when it exists)")
-	}
-	compact, compactErr := compactConfigFromFlags(flags)
-	if compactErr != nil {
-		return fail(exitUsage, compactErr.Error())
-	}
-	config.Compact = compact
-	if localRoute {
-		// Local telemetry and provenance: the journal records the runtime route
-		// name while the JSONL log carries the tokens/tok-s/TTFT numbers that a
-		// local turn can never express as a per-token price.
-		cacheRoot := strings.TrimSpace(flags.values["local-cache-root"])
-		if cacheRoot == "" {
-			cacheRoot = local.DefaultCacheRoot()
-		}
-		cache, cacheErr := local.NewCache(cacheRoot)
-		if cacheErr != nil {
-			return fail(classifyExitCode(cacheErr), cacheErr.Error())
-		}
-		provenance := local.LookupProvenance(cache, baseURL)
-		turnLog, turnLogErr := local.OpenTurnLog(cache)
-		if turnLogErr != nil {
-			return fail(classifyExitCode(turnLogErr), turnLogErr.Error())
-		}
-		config.Local = &chat.LocalTelemetry{
-			Recorder: turnLog,
-			Route:    local.LocalRouteName,
-			BaseURL:  strings.TrimRight(baseURL, "/"),
-		}
-		if provenance != nil {
-			config.Local.ModelSHA256 = provenance.ModelSHA256
-			config.Local.RuntimeTag = provenance.RuntimeTag
-		}
-		config.HealthCheck = func(ctx context.Context) error {
-			_, healthErr := local.ProbeHealth(ctx, &http.Client{Timeout: 2 * time.Second}, baseURL)
-			return healthErr
-		}
-	}
-	if flags.bools["fallback-remote"] {
-		if !localRoute {
-			return fail(exitUsage, "--fallback-remote requires --provider local")
-		}
-		if strings.TrimSpace(remoteAPIKey) == "" {
-			return fail(exitUsage, "--fallback-remote needs DEEPSEEK_API_KEY for the remote fallback route")
-		}
-		fallbackBaseURL := strings.TrimSpace(flags.values["fallback-base-url"])
-		if fallbackBaseURL == "" {
-			fallbackBaseURL = strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL"))
-		}
-		if fallbackBaseURL == "" {
-			fallbackBaseURL = chat.DefaultBaseURL
-		}
-		fallbackModel := strings.TrimSpace(flags.values["fallback-model"])
-		if fallbackModel == "" {
-			fallbackModel = chat.DefaultModel
-		}
-		config.FallbackRemote = &chat.FallbackRoute{
-			Provider: chat.DefaultProvider,
-			Model:    fallbackModel,
-			BaseURL:  fallbackBaseURL,
-			APIKey:   remoteAPIKey,
-		}
-	}
+	_ = setup
 	if jsonMode {
 		config.Sink = chat.NewJSONSink(stdout)
 	} else {

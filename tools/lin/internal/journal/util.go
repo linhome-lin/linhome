@@ -21,7 +21,10 @@ import (
 // 0.6.0 (M6) writes the shipped v4 compaction sequence: compaction/start,
 // compaction/summary, the compact-checkpoint surface replacement, and
 // compaction/end (see docs/M6-COMPACTION.md).
-const Version = "0.6.0"
+// 0.7.0 (M7) added the native terminal UI (`lin tui`): same journal, same run
+// loop, same durable rows; the TUI reads the committed event stream and adds no
+// new durable shape (see docs/M7-TUI.md).
+const Version = "0.7.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

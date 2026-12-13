@@ -1,8 +1,9 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module contains the milestones, the local-runtime owner, the M5 memory attachment, and the
-M6 context compaction/checkpoint layer on branch `lin/m6-compaction` (tool version `0.6.0`):
+This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
+M6 context compaction/checkpoint layer, and the M7 native terminal UI on branch `lin/m7-tui`
+(tool version `0.7.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -52,6 +53,17 @@ M6 context compaction/checkpoint layer on branch `lin/m6-compaction` (tool versi
   pressure reaches the configurable threshold (manual only by default). Evidence and limits:
   [docs/M6-COMPACTION.md](../../docs/M6-COMPACTION.md); the offline DSH coexistence harness
   is [`tools/m6/`](../m6/README.md).
+- **M7 — native terminal UI.** `lin tui` is a browserless daily front end over the *same*
+  loop: one isolated workshop home, one v4 journal and write lease, the same Messages gateway,
+  tools, memory attachment, and compaction transaction. It adds a scrolling transcript
+  (user/assistant/thinking/tool/compaction entries, bounded and terminal-sanitized), live
+  streaming deltas, a status line (session, route, context pressure, compaction state,
+  local-runtime health), a paste-safe multi-line editor with history and slash-command
+  completion, Ctrl+C cancel (never a mid-turn quit), a session picker over the home's `.v4`
+  journals, and `/new`, `/sessions`, `/resume`, `/model`, `/provider`, `/local`, `/compact`,
+  `/memory`, `/help`, `/quit`. The TUI and the REPL consume one event stream: `--headless
+  --json` is unchanged (live deltas are an optional sink capability). Evidence and limits:
+  [docs/M7-TUI.md](../../docs/M7-TUI.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -84,13 +96,16 @@ go build -o lin.exe .\cmd\lin     # Windows
 go build -o lin     ./cmd/lin     # POSIX
 ```
 
-Dependencies: the Go standard library, `github.com/klauspost/compress/zstd` (journal frames) and
-`modernc.org/sqlite` (M5 memory, pure Go / no CGO). **The module no longer vendors its
-dependencies**: the SQLite driver's generated Go translation is ~130 MB of sources, which would
-balloon the repository for no runtime benefit, so `go.sum` pins exact hashes instead. A fresh
-checkout needs one `go mod download` (network) and is fully offline afterwards; M5's driver
-tradeoff (CGO-free portability vs the large generated module and slower raw throughput) is
-documented in [docs/M5-MEMORY.md](../../docs/M5-MEMORY.md).
+Dependencies: the Go standard library, `github.com/klauspost/compress/zstd` (journal frames),
+`modernc.org/sqlite` (M5 memory, pure Go / no CGO), and — for the M7 TUI only —
+`charm.land/bubbletea/v2` + `charm.land/lipgloss/v2` (pinned in `go.mod`/`go.sum`). The
+journal, gateway, tools, chat runner, and memory packages do not import the UI dependency
+closure. **The module does not vendor its dependencies**: the SQLite driver's generated Go
+translation is ~130 MB of sources, which would balloon the repository for no runtime benefit,
+so `go.sum` pins exact hashes instead. A fresh checkout needs one `go mod download` (network)
+and is fully offline afterwards; M5's driver tradeoff (CGO-free portability vs the large
+generated module and slower raw throughput) is documented in
+[docs/M5-MEMORY.md](../../docs/M5-MEMORY.md).
 
 ## Commands
 
@@ -101,6 +116,7 @@ lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
                          [--allow-copy] [--allow-torn-tail]
 lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
+lin tui [options]
 lin compact --session-id <id> [options]
 lin local <list|fetch|start|stop|status|test> [options]
 lin version
@@ -533,6 +549,59 @@ go test ./internal/chat -run 'TestManualCompaction|TestAuto|TestCompact|TestSurf
 go test ./cmd/lin -run 'TestCompactCLI|TestChatAutoCompactCLI' -v
 ```
 
+## M7: native terminal UI (`lin tui`)
+
+`lin tui` is the daily human front end with no browser and no server: a
+[bubbletea](https://github.com/charmbracelet/bubbletea) v2 program that drives the **same
+`chat.Runner`** as `lin chat` in-process. It holds one session writer (and its lease) at a
+time, consumes the same `chat.Sink` event stream (the committed projection the `--json`
+surface uses, plus an optional live-delta capability), and adds a transcript, status line,
+input editor, picker, and runtime commands. Design, evidence, and gaps:
+[docs/M7-TUI.md](../../docs/M7-TUI.md).
+
+```powershell
+lin tui --home D:\lin-workshop\home                    # new session
+lin tui --home D:\lin-workshop\home --session-id session-...   # resume
+lin tui --home D:\lin-workshop\home --provider local `
+  --base-url http://127.0.0.1:<port>                   # local route (lin local start first)
+lin tui --help                                          # the full surface summary
+```
+
+The flags are the `lin chat` flags (same parser, same config builder), except `--headless`/
+`--json` and a positional task, which describe the one-shot/REPL surface; the TUI adds
+`--turn-timeout <seconds>` (0 = no deadline; Ctrl+C always cancels).
+
+In-UI commands: `/help`, `/new`, `/sessions`, `/resume [<id>]`, `/model [<id>]`,
+`/provider [local|remote]`, `/local [start|stop|status]`, `/compact [--dry-run]`,
+`/memory [stats|search <q>|timeline [n]|get <id>|board]`, `/quit`.
+
+Keys: `enter` sends, `alt+enter`/`ctrl+j` insert a newline, `tab` completes a slash command,
+`up`/`down` walk the input history, `pgup`/`pgdn` scroll the transcript, `home`/`end` jump to
+top/bottom, `esc` closes an overlay and then clears the input, `ctrl+c` cancels a running
+turn and needs a second press (within 2 s) to quit when idle, `ctrl+d` quits on empty input.
+A turn is never quit while running; a paste is inserted verbatim (bracketed paste) and never
+submits.
+
+Status line: context pressure (`ctx estimated/window` plus the billed prompt tokens when a
+usage row exists), next turn, compaction policy/count, local-runtime `/health`, the running
+spinner and elapsed time, and the scroll offset. The transcript is bounded (2000 entries /
+8 MiB, 64 KiB per entry) and every model/tool string is terminal-sanitized (whole ANSI/OSC/
+DCS sequences dropped, C0/C1 controls and bidi overrides stripped, CRLF/tab normalized).
+
+```powershell
+# offline acceptance (mock loopback gateway + temp homes; no provider call)
+cd tools\lin
+go test ./internal/tui -v
+go test ./internal/chat -run 'TestStatus|TestBindRoute|TestSetModel|TestCompactThroughRunner|TestHistoryFromEvents|TestStreamDeltas' -v
+go test ./cmd/lin -run 'TestTUI|TestBuildChatConfig' -v
+go test ./internal/journal -run TestListSessions -v
+```
+
+Limits: keyboard-only (no mouse, images, or Markdown execution), no interactive approvals
+(the workshop allowlist fails closed exactly as in `lin chat`), committed-point transcript
+(live deltas are ephemeral), and `/local start` is pinned to the smoke model + CPU build;
+broader runtime management stays in `lin local`.
+
 ## Local runtime owner (`lin local`)
 
 `internal/local` owns the runtime control plane designed in
@@ -617,22 +686,26 @@ The CUDA variant is registry data for the January GPU
 (`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA. The
 launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change.
 
-## What is not implemented in M1/M2/M3/M5/M6
+## What is not implemented in M1/M2/M3/M5/M6/M7
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
-and the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI
-styling, skills, schedules, jobs, subagents, web
-search/fetch, images/attachments, and provider retries/backoff. The DSH journal interop drill and
-the cross-implementation lease drill were delivered in M2 (see
-[docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); the UI state/projection/stream layer was
-delivered in M3 (see [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md)); the living-memory
-attachment (read-only injection, `memory` tool, schema-compatible writes) was delivered in M5 (see
+and the next milestone): interactive approvals/prompts (the allowlist denies instead), skills,
+schedules, jobs, subagents, web search/fetch, images/attachments, and provider
+retries/backoff. The DSH journal interop drill and the cross-implementation lease drill were
+delivered in M2 (see [docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); the UI
+state/projection/stream layer was delivered in M3 (see
+[docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md)); the living-memory attachment (read-only
+injection, `memory` tool, schema-compatible writes) was delivered in M5 (see
 [docs/M5-MEMORY.md](../../docs/M5-MEMORY.md)); context compaction and pre-compaction restore
-points were delivered in M6 (see [docs/M6-COMPACTION.md](../../docs/M6-COMPACTION.md)) — manual
-and turn-boundary auto compaction, but no per-step pressure/overflow listener, no
-`compaction/prune`/image offload, and no separate summarization route. What remains open is the
-live shared-home soak (a browser opening the session in the real web UI against a shared home),
-not the journal, presets, projections, write path, or lease, which are proven at module level.
+points were delivered in M6 (see [docs/M6-COMPACTION.md](../../docs/M6-COMPACTION.md)); the
+native terminal UI was delivered in M7 (see [docs/M7-TUI.md](../../docs/M7-TUI.md)) — a
+scrolling transcript, live deltas, status line, paste-safe editor, session picker, and the
+`/help`, `/new`, `/sessions`, `/resume`, `/model`, `/provider`, `/local`, `/compact`, `/memory`,
+`/quit` commands. Still open: interactive approvals (and a permission-policy switcher), mouse
+support, images/attachments and Markdown rendering, `/fork` branching, background
+jobs/schedules/subagents, and the live shared-home soak (a browser opening the session in the
+real web UI against a shared home), not the journal, presets, projections, write path, or lease,
+which are proven at module level.
 
 ---
 
@@ -808,6 +881,12 @@ go test ./internal/chat -run 'TestManualCompaction|TestAuto|TestCompact|TestSurf
 go test ./cmd/lin -run 'TestCompactCLI|TestChatAutoCompactCLI' -v
 $env:DSH_APP='C:\Linhome\app'; $env:LINHOME_NODE='C:\Linhome\runtime\node.exe'
 go test ./internal/journal -run TestM6DSHReaderAcceptsCompactJournal -v
+
+# M7 terminal UI tests (offline; fake sessions + a loopback mock gateway, no TUI needed)
+go test ./internal/tui -v
+go test ./internal/chat -run 'TestStatus|TestBindRoute|TestSetModel|TestCompactThroughRunner|TestHistoryFromEvents|TestStreamDeltas' -v
+go test ./cmd/lin -run 'TestTUI|TestBuildChatConfig' -v
+go test ./internal/journal -run TestListSessions -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -832,6 +911,21 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   refusal, and the CLI (`lin compact` human/JSON/dry-run/gated no-op/exit codes,
   `lin chat --compact-auto`). The shipped-DSH-reader test drives
   [`tools/m6/`](../m6/README.md) and skips without Node/the installed app.
+- **terminal UI (`internal/tui`, M7):** the bubbletea model's `Update`/`View` against a fake
+  session (committed-event painting, live-delta clearing, turn failure/cancel, double-Ctrl+C
+  quit, paste-without-submit, help/model/provider/compact/memory/sessions commands, scrolling,
+  ANSI stripping), the sink contract (every `chat.Sink` method maps to one ordered TUI
+  message; no delta leaks into the JSON projection), sanitization (CSI/OSC-52/DCS/C1/bidi/
+  controls, CRLF/tab normalisation), transcript bounds, editor/history behaviour, command
+  grammar + completion, and CJK/combining width maths. An integration test drives a **real
+  `chat.Runner` over `mockllm`**: a turn writes a journal `journal.VerifyJournal` accepts,
+  resume rehydrates the transcript and continues the same session id, and `/compact` writes
+  the M6 sequence through the runner's own lease.
+- **terminal UI, program level (`cmd/lin`, M7):**
+  `TestTUIProgramEndToEndWithMockGateway` starts the actual bubbletea program (production
+  model + event loop) with a scripted input pipe and an injected window size (no TTY, renderer
+  disabled), types a prompt, completes one turn against the loopback mock gateway, sends
+  `/quit`, and asserts the final frame and the verifiable journal the TUI wrote.
 - **gateway:** request projection (path, auth headers, body fields, tool schemas, thinking/
   effort), SSE translation (thinking signatures, text, tool call deltas, cache usage), and
   classified failures (HTTP error, event ordering, invalid JSON, truncated stream, provider

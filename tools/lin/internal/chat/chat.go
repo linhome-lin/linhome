@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/linhome/lin/internal/gateway"
@@ -201,6 +202,13 @@ type Runner struct {
 	state        *sessionState
 	memoryStore  *memory.Store
 	closed       bool
+
+	// Status cache: the TUI status line polls the runner at step boundaries and
+	// each miss replays the journal once. Guarded separately from the writer
+	// because a replay is read-only while a turn may still be appending.
+	statusMu         sync.Mutex
+	statusCache      *Status
+	statusEventCount int64
 }
 
 // modelRoute is the model endpoint the current turn talks to. A runner starts
@@ -501,6 +509,13 @@ func validateWorkshopHome(home string) error {
 		}
 	}
 	return nil
+}
+
+// ValidateWorkshopHome exposes the workshop-home fence to the CLI surfaces that
+// open a runner themselves: a command can refuse a live home before starting a
+// UI or a turn instead of surfacing the refusal as a first-frame error.
+func ValidateWorkshopHome(home string) error {
+	return validateWorkshopHome(home)
 }
 
 // openOrCreateSession opens a stored session or creates a new one. The second
@@ -940,6 +955,10 @@ func (runner *Runner) callModel(ctx context.Context, turn, step int) (*streamedC
 		if call.firstDelta.IsZero() && isContentDelta(chunk.Type) {
 			call.firstDelta = time.UnixMilli(at)
 		}
+		// Live deltas are an optional, ephemeral projection: a TUI sink paints
+		// them while the model generates, while the committed Thinking/Text
+		// events that follow stay authoritative for every sink.
+		runner.emitStreamDelta(chunk)
 		return nil
 	})
 	if err != nil {
@@ -1156,6 +1175,26 @@ func (runner *Runner) emitAssistant(blocks []gateway.ContentBlock) {
 			runner.sink.Thinking(block.Text)
 		case "text":
 			runner.sink.Text(block.Text)
+		}
+	}
+}
+
+// emitStreamDelta forwards one live model delta to a sink that opted into the
+// ephemeral stream. Nothing durable depends on it: a sink that drops a delta
+// still receives the committed Thinking/Text event built from the same content.
+func (runner *Runner) emitStreamDelta(chunk gateway.StreamChunk) {
+	sink, ok := runner.sink.(StreamSink)
+	if !ok {
+		return
+	}
+	switch chunk.Type {
+	case "text-delta":
+		if chunk.Text != "" {
+			sink.StreamDelta(DeltaText, chunk.Text)
+		}
+	case "reasoning-delta":
+		if chunk.Text != "" {
+			sink.StreamDelta(DeltaReasoning, chunk.Text)
 		}
 	}
 }
