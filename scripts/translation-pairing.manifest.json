@@ -6,11 +6,13 @@
     ".github/review-ownership/README.md",
     "docs/AGENTS.md",
     "docs/ELEVATED-BROKER.md",
+    "docs/NATIVE-SHELL.md",
     "docs/POISON-AUDIT.md",
     "docs/POISON.md",
     "docs/cordis-api/inherited.md",
     "docs/i18n/style-samples.md",
     "docs/i18n/terminology.md",
-    "docs/i18n/translation-prompt.md"
+    "docs/i18n/translation-prompt.md",
+    "tools/native-shell/README.md"
   ]
 }
