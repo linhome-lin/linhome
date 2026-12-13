@@ -109,11 +109,13 @@ lin chat --home D:\lin-workshop\home
 | `--max-turns <n>` | 16 | Safety bound on agent loop iterations (model calls) per user turn. |
 | `--max-tokens <n>` | 8192 | Per-response output token cap. |
 | `--effort <level>` | `high` | Reasoning effort: `off`, `low`, `high`, `max` (`off` sends `thinking: {type: disabled}`). |
-| `--base-url <url>` | `$DEEPSEEK_BASE_URL`, else `https://api.deepseek.com/anthropic` | Messages API root (`/v1` is added unless the path already ends in `/v1`). |
+| `--base-url <url>` | `$DEEPSEEK_BASE_URL`, else `https://api.deepseek.com/anthropic` | Messages API root (`/v1` is added unless the path already ends in `/v1`). A loopback URL (`127.0.0.1`/`localhost`) addresses a local inference server and needs no API key. |
 | `--cache-control` | off | Send explicit `cache_control: ephemeral` breakpoints (system block + last tool). Off by default because the endpoint caches the stable prefix server-side and the app's adapter sends none. |
 
-The API key is read from **`DEEPSEEK_API_KEY` only**. It is never written to the journal, the
-workspace, tool subprocess environments, or logs; the gateway client never prints it in errors.
+For a non-loopback endpoint the API key is read from **`DEEPSEEK_API_KEY` only**. It is never
+written to the journal, the workspace, tool subprocess environments, or logs; the gateway client
+never prints it in errors. A loopback endpoint receives no authorization header at all: the local
+llama.cpp sidecar has no key, and the runtime is covered by [`docs/LOCAL-RUNTIME.md`](../../docs/LOCAL-RUNTIME.md).
 
 ## Home and workspace layout
 

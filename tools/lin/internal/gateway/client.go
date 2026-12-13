@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,7 +20,10 @@ type Config struct {
 	// The client appends /v1/messages unless the path already ends in /v1.
 	BaseURL string
 	// APIKey is read by the caller from the environment; the client never logs
-	// it, persists it, or writes it to an error message.
+	// it, persists it, or writes it to an error message. It may be empty only
+	// for a loopback base URL: a local inference server on 127.0.0.1 has no
+	// credential to send, and inventing a dummy key would make the operator
+	// believe one exists.
 	APIKey string
 	// AuthHeader selects authorization (Bearer) or x-api-key (bare key).
 	AuthHeader string
@@ -37,7 +41,8 @@ type Client struct {
 
 // New validates a client configuration.
 func New(config Config) (*Client, error) {
-	if strings.TrimSpace(config.APIKey) == "" {
+	apiKey := strings.TrimSpace(config.APIKey)
+	if apiKey == "" && !IsLoopbackBaseURL(config.BaseURL) {
 		return nil, newError(CodeMissingCredential, "gateway: missing API key (set DEEPSEEK_API_KEY)")
 	}
 	baseURL, err := url.Parse(strings.TrimSpace(config.BaseURL))
@@ -63,10 +68,30 @@ func New(config Config) (*Client, error) {
 	}
 	return &Client{
 		baseURL:    strings.TrimRight(baseURL.String(), "/"),
-		apiKey:     config.APIKey,
+		apiKey:     apiKey,
 		authHeader: authHeader,
 		http:       httpClient,
 	}, nil
+}
+
+// IsLoopbackBaseURL reports whether baseURL names a loopback host. Only such an
+// endpoint may run without an API key: the local runtime is a process on this
+// machine, so a credential would add no security and a missing one must not
+// block it.
+func IsLoopbackBaseURL(baseURL string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	host := parsed.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	address := net.ParseIP(host)
+	return address != nil && address.IsLoopback()
 }
 
 // BaseURL returns the configured Messages root (never the API key).
@@ -199,10 +224,12 @@ func (client *Client) Stream(ctx context.Context, request Request, onChunk func(
 	httpRequest.Header.Set("content-type", "application/json")
 	httpRequest.Header.Set("accept", "text/event-stream")
 	httpRequest.Header.Set("anthropic-version", AnthropicVersion)
-	if client.authHeader == AuthAPIKey {
-		httpRequest.Header.Set("x-api-key", client.apiKey)
-	} else {
-		httpRequest.Header.Set("authorization", "Bearer "+client.apiKey)
+	if client.apiKey != "" {
+		if client.authHeader == AuthAPIKey {
+			httpRequest.Header.Set("x-api-key", client.apiKey)
+		} else {
+			httpRequest.Header.Set("authorization", "Bearer "+client.apiKey)
+		}
 	}
 	response, err := client.http.Do(httpRequest)
 	if err != nil {

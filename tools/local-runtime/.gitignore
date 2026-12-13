@@ -1,0 +1,3 @@
+# Downloaded models, the pinned llama.cpp runtime, PID records, logs, and the
+# isolated `lin` home of the smoke test are local state; never commit them.
+/.cache/

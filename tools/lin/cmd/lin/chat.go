@@ -48,12 +48,16 @@ options:
   --max-tokens <n>      per-response output token cap (default: 8192)
   --effort <level>      reasoning effort: off, low, high, or max (default: high)
   --base-url <url>      Messages API root (default: $DEEPSEEK_BASE_URL, else
-                        https://api.deepseek.com/anthropic)
+                        https://api.deepseek.com/anthropic). A loopback URL
+                        (127.0.0.1/localhost) addresses a local inference
+                        server and needs no API key.
   --cache-control       send explicit prompt-cache breakpoints (off by default;
                         the endpoint caches the stable prefix server-side)
 
-The API key is read from the DEEPSEEK_API_KEY environment variable only; it is
-never written to the journal, the workspace, tool subprocesses, or logs.
+For a non-loopback endpoint the API key is read from the DEEPSEEK_API_KEY
+environment variable only; it is never written to the journal, the workspace,
+tool subprocesses, or logs. A loopback endpoint needs no key and receives no
+authorization header.
 
 home safety: the workshop home must not overlap the live DSH home (DSH_HOME) or
 this line's live home (C:\Linhome\home). Tools are confined to the workspace and
@@ -110,8 +114,17 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		home = filepath.Join(workingDirectory, ".lin-home")
 	}
+	// Resolve the effective endpoint before the credential check: a loopback
+	// base URL is a local inference server, which has no API key to send.
+	baseURL := strings.TrimSpace(flags.values["base-url"])
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL"))
+	}
+	if baseURL == "" {
+		baseURL = chat.DefaultBaseURL
+	}
 	apiKey := os.Getenv("DEEPSEEK_API_KEY")
-	if strings.TrimSpace(apiKey) == "" {
+	if strings.TrimSpace(apiKey) == "" && !gateway.IsLoopbackBaseURL(baseURL) {
 		return fail(exitUsage, "DEEPSEEK_API_KEY is not set; the workshop gateway only reads the key from that environment variable")
 	}
 	effort := flags.values["effort"]
@@ -143,7 +156,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Workspace:        flags.values["workspace"],
 		Model:            flags.values["model"],
 		Provider:         flags.values["provider"],
-		BaseURL:          flags.values["base-url"],
+		BaseURL:          baseURL,
 		APIKey:           apiKey,
 		Effort:           effort,
 		MaxTokens:        int(maxTokens),

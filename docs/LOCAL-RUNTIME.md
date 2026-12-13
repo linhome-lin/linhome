@@ -1,0 +1,397 @@
+# Local runtime for Linhome's own brains
+
+Status: research and prototype for the local-runtime block, on branch `lin/local-runtime`
+(base `lin/m4-web-drill` @ `e7294d98`). The executable prototype is
+[`tools/local-runtime/`](../tools/local-runtime/README.md), with one Go seam change in
+[`tools/lin`](../tools/lin/README.md) that lets a loopback Messages endpoint run without an API
+key. Evidence below was produced on 2026-12-13 on the desktop described in section 2, with no
+live provider spend and with the live home and the live DSH web port untouched.
+
+## 0. TL;DR
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Sidecar or embedded? | **Sidecar-first**: a pinned `llama-server` process on `127.0.0.1`, launched and killed by our Go supervisor; no cgo, no in-process inference. |
+| 2 | Which runtime? | **llama.cpp** (MIT, GGUF, CPU/CUDA/Vulkan Windows builds, `llama-server` with both OpenAI-compatible and Anthropic Messages endpoints). Ollama is the fallback convenience path, not the base; candle and vLLM are rejected for this block. |
+| 3 | Adapter needed? | **No.** `lin`'s gateway already posts Anthropic Messages to `<base>/v1/messages`, and `llama-server` serves that wire natively. One measured gap: `lin` required a non-empty `DEEPSEEK_API_KEY`; the prototype makes loopback keyless. |
+| 4 | What did the CPU smoke prove? | llama.cpp `b13171` CPU build + Qwen2.5 models: `/health`, `/v1/models`, non-streaming and streaming `/v1/messages`, `/v1/chat/completions`, a keyless `lin chat` turn, a `tool_use` block, and a full two-call `lin` agent turn with a real `pwsh` tool call all pass; 0.5B decodes at ~55-68 tok/s, 1.5B at ~24-28 tok/s on this CPU. |
+| 5 | Can CPU-only be a brain today? | Not for production turns. 7B-class dense models project to ~5-6 tok/s decode and require ~25-35 s of prefill for a 1.4K-token agent prompt. The i9-9900K is a smoke/batch host; the planned 12-16 GB GPU is the first usable local-brain host. |
+| 6 | What does "from scratch" mean? | We build the **runtime control plane and data plane** - registry, verified downloader, cache, launcher, supervisor, provider routing, prompt/context policy, observability, fallback - and reuse an **inference kernel** (llama.cpp/ggml). Writing transformer kernels from scratch is a separate multi-year project and is not this block. |
+
+## 1. Scope and method
+
+The block asks what Linhome should use to run its own brains locally, how the Go side should own
+that runtime, and what the current desktop can actually do. The work was: a desk survey of the
+candidate runtimes against license, Windows support, acceleration, quantization, wire protocol,
+process model, and memory; a prototype that downloads a pinned server and a small GGUF, starts it
+on loopback, exercises the wire contracts, runs a real `lin` agent turn, and stops it by
+validated PID; and one small Go seam change, gated by unit tests, so a loopback endpoint runs
+without a credential.
+
+The measured claims are limited to the artifacts named in section 2. Projections are labelled as
+projections and are calibrated against the two measured models; they are not vendor claims.
+
+## 2. What was run (evidence)
+
+Host: Intel Core i9-9900K (8 cores / 16 threads), 63.9 GB RAM, Intel UHD 630 integrated graphics
+only (no discrete GPU, no CUDA), Windows 10.0.26300, Go 1.27.1, Windows PowerShell 5.1,
+`curl 8.23.0`. The desktop has 97 GB free on `C:` and 85 GB free on `D:`; the worktree is
+`D:\Lin_projects\worktrees\local-runtime`.
+
+Artifacts and their pinned identities:
+
+| Artifact | Identity |
+|---|---|
+| llama.cpp release build | tag `b13171` (published 2026-12-11), asset `llama-b13171-bin-win-cpu-x64.zip`, 25,741,203 bytes, SHA-256 `5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef`; extracted 53 files / 67,541,694 bytes |
+| Smoke model | `Qwen/Qwen2.5-0.5B-Instruct-GGUF`, `qwen2.5-0.5b-instruct-q4_k_m.gguf`, 491,400,032 bytes, SHA-256 `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`, repo commit `9217f5db79a29953eb74d5343926648285ec7e67` |
+| Second model | `Qwen/Qwen2.5-1.5B-Instruct-GGUF`, `qwen2.5-1.5b-instruct-q4_k_m.gguf`, 1,117,320,736 bytes, SHA-256 `6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`, repo commit `91cad51170dc346986eccefdc2dd33a9da36ead9` |
+| Server invocation | `llama-server -m <gguf> --host 127.0.0.1 --port <auto> -c 4096 -t 8 -ngl 0 --alias local-model --jinja`; server reported `n_slots = 4`, `n_ctx_slot = 4096`, `kv_unified = true` |
+
+Downloads were bounded: the two models plus the runtime zip total 1,634,461,971 bytes (1.52 GiB);
+the whole local state is 1,702,044,241 bytes (1.59 GiB, 66 files) under the gitignored
+`tools/local-runtime/.cache/`. The 0.5B smoke path alone is ~0.55 GiB.
+
+Every check below passed (`Test-LocalRuntime.ps1` reported 6/6 on both models):
+
+| Check | 0.5B Q4_K_M | 1.5B Q4_K_M |
+|---|---|---|
+| `GET /health` | 200 `{"status":"ok"}` | 200 `{"status":"ok"}` |
+| `GET /v1/models` | id `local-model` | id `local-model` |
+| `POST /v1/messages` (Anthropic wire) | 10 output tokens, 183-272 ms, 40-55 tok/s incl. prefill | 10 output tokens, 498 ms, 20 tok/s incl. prefill |
+| `POST /v1/messages` with `stream: true` | SSE `message_start`, `content_block_start/delta/stop`, `message_delta`, `message_stop`; TTFT 25-103 ms; client decode 76-78 tok/s (10 deltas) | same event sequence; TTFT 143-158 ms; client decode 32.6 tok/s (10 deltas); server log eval 24-29 tok/s |
+| `POST /v1/chat/completions` (OpenAI wire) | 200 with text | 200 with text |
+| `lin chat` turn against the sidecar | exit 0, 4,128 ms, 1,411 input / 10 output tokens | exit 0, 5,431 ms, 1,415 input / 3 output tokens, run with `DEEPSEEK_API_KEY` cleared |
+
+Server-side timing lines from the llama.cpp log are the most reliable measurement:
+
+| Model | Prompt eval | Generation eval |
+|---|---|---|
+| 0.5B | 1,411 tokens in 3,827.90 ms = **368.61 tok/s** | 10 tokens in 163.68 ms = 54.99 tok/s (short prompts 55-68 tok/s) |
+| 1.5B | 1,425 tokens in 5,279.60 ms = **269.91 tok/s** | 47 tokens in 1,927.88 ms = 23.86 tok/s |
+
+Two stronger agentic facts were measured on the 1.5B model. A raw `/v1/messages` request with a
+tool schema returned `stop_reason: "tool_use"` and `{"name":"get_time","input":{"city":"Moscow"}}`
+in 1.33 s. A real keyless `lin chat --max-turns 4` turn asked to use the `pwsh` tool: step 1
+emitted a `pwsh` call (`Write-Output LOCAL_MARKER_42`), the workshop ran it, step 2 summarised the
+output and the turn completed (exit 0); usage was 1,425 in / 47 out and then 59 in / 33 out with
+1,471 cached prefix tokens; model time across the two calls was ~9 s.
+
+Both reasoning-effort shapes were exercised against the local server. `--effort off` (thinking
+disabled) was used for the agentic turns; a default `--effort high` turn sends
+`thinking: {type: "enabled"}` plus `output_config: {effort: "high"}`, and `llama-server` accepted
+the request and answered normally - the Qwen2.5 generation is not a reasoning model, so the
+fields have no effect. A direct streaming probe with thinking enabled returned HTTP 200 in
+0.19 s and a complete SSE stream. The server's `message_delta` event also carries a
+non-standard llama.cpp `timings` object (`prompt_per_second: 245.07`,
+`predicted_per_second: 28.69` on that probe), which the supervisor can parse instead of timing
+requests client-side.
+
+Safety record for the run: the live DSH Web listener on `127.0.0.1:5363` was PID 21468 before and
+after, and its port was never requested by the prototype. Nothing was written under
+`C:\Linhome\home` or `$DSH_HOME`; every file is under the worktree or `%TEMP%`. No provider
+request was made and no provider credential was read; the `lin` child ran with
+`DEEPSEEK_API_KEY` cleared. The sidecar was stopped through the validated PID record and its port
+verified free.
+
+## 3. Survey of runtime options
+
+The candidates were judged on what a Windows desktop needs today (no discrete GPU, 64 GB RAM),
+what a 12-16 GB GPU changes in January, and how much of the stack Linhome would own.
+
+| Option | License | Windows / acceleration | Quantization | API surface | Process model | Verdict |
+|---|---|---|---|---|---|---|
+| **llama.cpp** (`llama-server`) | MIT | First-class Windows zips: CPU, CUDA 12.4/13.5, Vulkan, SYCL, OpenVINO, ROCm; CUDA runtime ships as a separate `cudart` zip | GGUF: Q2-Q8 K-quants, IQ quants, MXFP4, imatrix; CPU and GPU kernels | `/health`, `/v1/models`, `/v1/chat/completions`, `/v1/messages` (Anthropic wire), `/v1/messages/count_tokens`, `/props`, SSE | One external `llama-server` process; mmap model; `-ngl` offloads layers | **Chosen**: single MIT binary, both wires, exact control of argv/lifetime, GPU path ready |
+| **Ollama** | MIT | Native Windows/macOS/Linux apps; manages its own llama.cpp-based engine and CUDA/ROCm runtimes | GGUF via own model store; Modelfiles | OpenAI-compatible `/v1`, Anthropic-compatible `/v1/messages` on `localhost:11434`, `/api/*` | System daemon/service with its own model store, updater, and scheduler; hard to pin per binary, harder to make one killable child | Second choice: best DX and model pulling, but it owns the process model and versioning we want to own |
+| **candle** | MIT OR Apache-2.0 | Rust; CUDA/Metal features; Windows builds of *your* binary | safetensors/GGUF loaders per model family; you compile the kernels | None built in - you write the HTTP server and chat templating | Embedded library, no daemon | Rejected for now: it is a tensor/kernel framework, not a runtime; we would rebuild model loading, sampling, batching, and serving, i.e. the part we are deliberately not writing |
+| **vLLM** | Apache-2.0 | Native Linux only (WSL or community forks on Windows); prebuilt CUDA 12.8 binaries; needs a real NVIDIA GPU | AWQ/GPTQ/FP8/INT4 kernels (GGUF support is secondary) | OpenAI-compatible server | Python server process; designed for throughput and multi-tenant serving | Rejected: no native Windows, GPU required, heavy for one desktop user; wrong problem (throughput, not single-user latency) |
+| LM Studio | proprietary | Windows/macOS GUI with bundled engine | GGUF | OpenAI-compatible local server | Desktop app; not a redistributable dependency | Not a runtime to build on |
+| llamafile | Apache-2.0 | Single-file executable (Cosmopolitan), CPU-first | GGUF | OpenAI-compatible server | One EXE per model | Interesting fallback for distribution, but a narrower project than llama.cpp |
+| KoboldCpp | AGPL-3.0 | Windows binaries | GGUF | OpenAI-compatible-ish | Single EXE server | Copyleft makes bundling unattractive |
+| MLC-LLM / TensorRT-LLM | Apache-2.0 / NVIDIA license | CUDA-first; Windows support limited | own compilation / engine formats | own server | Heavy build toolchains | Not for this block |
+
+The decisive facts are not performance. They are that `llama-server` already speaks both the
+OpenAI wire and - since the January 2026 Anthropic Messages API work in llama.cpp - the exact
+Anthropic wire `lin`'s gateway implements, in one MIT-licensed Windows zip that can be pinned,
+spawned as an ordinary child process, and killed; and that its CUDA build is a drop-in variant of
+the same argv when the GPU arrives.
+
+## 4. Decision: sidecar-first
+
+**Adopt a sidecar.** The Go side supervises an external `llama-server`; it does not link
+`libllama` through cgo and does not reimplement inference.
+
+Reasons, in order of weight:
+
+1. **Failure isolation.** A model crash, OOM, CUDA fault, or hung sampler kills a child process,
+   not the gateway, the journal writer, or the live session. The supervisor restarts or reports;
+   the turn fails cleanly and the journal heals exactly like any other gateway failure.
+2. **Pinning and upgradability.** The runtime is a release artifact with a known SHA-256 and a
+   release tag, not a build step in our repo. A model swap or a runtime rollback is an argv/cache
+   change, and `lin` stays a pure Go binary.
+3. **Windows reality.** No C toolchain, no libllama DLL import table, no MSVC runtime coupling,
+   no cgo cross-build. The whole Windows install is one zip that the downloader already verifies.
+4. **GPU as a flag.** `-ngl 0` today and `-ngl 99` with a CUDA build later is an argv change; the
+   supervisor, provider config, and tests do not change.
+5. **Wire compatibility already exists.** Both llama.cpp and Ollama serve what `lin` speaks. The
+   sidecar boundary is also a wire boundary, which keeps the provider seam honest.
+
+Embedding would be justified only if process spawn latency or memory duplication were the
+bottleneck. Neither is: `llama-server` starts, loads a 1.5B GGUF, and answers `/health` in a few
+seconds on this box (measured under 5 s including process start and health polling), and the
+gateway issues at most one request at a time for one user.
+
+Ollama is kept as the convenience path for model pulls and for other tools on the machine. It is
+not the base because it owns the daemon, the model store, and its own update schedule - the three
+things this block exists to own - and because a single killable child is simpler to reason about
+than a service with attached clients.
+
+## 5. Architecture
+
+```text
+lin chat (Go)                                   llama-server (external, killable)
+  gateway.Client                                  -m <gguf>  --host 127.0.0.1  --port <n>
+    POST http://127.0.0.1:<port>/v1/messages        -c <ctx>   -t <threads>     -ngl <layers>
+    Authorization: none (loopback)                  --jinja    --alias <id>
+          |                                              |
+          +------------- Anthropic Messages SSE ---------+
+                          (same wire as the remote route)
+
+Go supervisor (to build in tools/lin)            cache (gitignored)
+  registry  -> pinned model specs                 .cache/models/<repo>/<file>.gguf
+  fetcher   -> HF resolve + sha256 + resume      .cache/runtime/<tag>-<variant>/
+  launcher  -> argv, port, PID record, health    .cache/run/<pid>.json
+  stopper   -> validated kill, port close        .cache/logs/llama-server-*.log
+```
+
+The wire path is deliberately the shipped one. `lin`'s gateway appends `/v1/messages` to the base
+URL and sends the Anthropic Messages body (`model`, `system`, `messages`, `tools` with
+`input_schema`, `max_tokens`, `thinking`, `output_config`, `stream: true`); `llama-server`
+accepts that body, converts it internally to its OpenAI pipeline, and streams the Anthropic SSE
+events. Nothing in the request/response translation is ours.
+
+The supervisor contract the prototype validates:
+
+| Concern | Contract |
+|---|---|
+| Address | Bind `127.0.0.1` only; allocate an ephemeral port unless explicitly pinned; refuse `5363` (live DSH web) and privileged ports. |
+| Identity | Record runtime release tag, server exe path, model path, model bytes, model SHA-256, argv, alias, port, PID, and PID start time. |
+| Readiness | Poll `GET /health` until HTTP 200 `{"status":"ok"}`, bounded by a timeout; a dead child fails fast with the server log tail. |
+| Health | Same `/health`; a pre-turn probe with a short budget decides local versus fallback. |
+| Stop | Re-read the process: command line must name `llama-server` and the recorded model; start time must match within five seconds; then kill and verify the port is free. No force flag skips these checks. |
+| State | Everything under a gitignored cache root; no service install, no registry writes, no global config. |
+
+## 6. Go-side design
+
+The prototype implements the control plane in PowerShell so it can be exercised without a build;
+the production owner is Go next to `lin`. The intended shape:
+
+```text
+internal/local/
+  registry.go   ModelSpec{ID, Repo, File, Revision, Size, SHA256, Quant, Family, ParamsB, CtxHint}
+  cache.go      Root(), ModelPath(spec), RuntimeDir(tag, variant), Verify(path, spec)
+  fetch.go      Resolve(ctx, repo, file, revision) -> size/sha256/commit (HEAD resolve)
+                Fetch(ctx, spec, progress) -> resume + streaming SHA-256 + atomic rename
+  server.go     Server{Exe, Model, Host, Port, Ctx, Threads, GPULayers, LogDir}
+                Args() []string; Start(); WaitHealthy(ctx); Stop(ctx); PIDRecord()
+  supervisor.go state: stopped -> starting -> ready -> unhealthy -> restarting -> failed
+                health tick, crash backoff, log tail on failure, port re-allocation
+```
+
+Provider configuration in `lin`: the existing `--base-url` flag is the whole local route -
+`lin chat --base-url http://127.0.0.1:<port> --model <id>`. The prototype change in
+[`internal/gateway/client.go`](../tools/lin/internal/gateway/client.go) makes the credential rule
+match the topology: an empty API key is accepted only for a loopback base URL, and a loopback
+request carries no authorization header at all. Remote endpoints still require
+`DEEPSEEK_API_KEY`. Tests cover the loopback parser, the anonymous remote refusal, the absent
+authorization header, and a keyless end-to-end CLI turn.
+
+Model selection per turn: the provider route and model id are recorded in the session header and
+its `model/selection` state, exactly as the remote route is. A local turn should record a route
+name such as `local-llama-cpp` plus the model SHA-256 so the journal says unambiguously which
+weights produced the text. Because `llama-server` ignores the OpenAI-style model string, the
+selection that matters is the process the supervisor started; the gateway's `model` field is
+cosmetic on the local route and must not be trusted as provenance.
+
+Prompts and templates: keep the shipped `lin` system prompt and tool schemas for comparability,
+but budget the context. Measured agent prompts are ~1.4 K tokens (identity + workshop
+instructions + six tool schemas + task), which is 35% of a 4 K context before history. The local
+preset should therefore start at `-c 8192` for small models and `-c 16384` for 7-14B on the
+planned GPU, cap `--max-tokens` well below the context, and count tokens through
+`POST /v1/messages/count_tokens` before sending. GGUF chat templates are model metadata; keep
+`--jinja` on, and pin a model whose template supports tool calls if the agent loop matters (the
+measured 1.5B Qwen2.5 template does).
+
+Context limits: the supervisor reads `/props` for the server's `n_ctx` and treats
+`prompt + max_tokens <= n_ctx - reserve` as a hard precondition. When the transcript exceeds it,
+the existing context assembler trims oldest tool results first (the same policy the remote route
+uses), and only then fails the turn. A local model must never be sent a request the server will
+truncate silently: truncation in the middle of a tool result is a correctness bug, not a
+performance hit.
+
+Failure fallback: local is a route, not a hard dependency. The order is (1) local primary when
+healthy, (2) remote route when the local health probe fails before the turn starts, (3) fail the
+turn with a classified error. A turn that has already produced tool calls is never silently
+replayed on another route; the journal records the failure and the next turn may fall back.
+`lin` already classifies transport, HTTP, and stream failures, so the fallback decision uses those
+codes rather than string matching.
+
+Cost and latency logging: local inference has no per-token price, so the journal records
+`costUsd: 0` and the useful numbers instead: prompt tokens from `usage.input_tokens`, completion
+tokens from `usage.output_tokens`, cached prefix tokens (llama.cpp reports cache reads on later
+turns - 1,471 of 1,425 prompt tokens in the measured agent turn), wall time per model call, and
+server-side prefill/decode tokens per second read from the streaming `message_delta.timings`
+object (measured `prompt_per_second` / `predicted_per_second`) or parsed from the server log. A
+local route that is slower than the remote one should be visible in the journal, not discovered
+later.
+
+## 7. Model matrix and quantization
+
+GGUF K-quants are the practical surface: `Q4_K_M` is the default (best size/quality trade for
+CPU and small GPUs), `Q5_K_M` pays ~15-20% more bytes for a small quality gain, `Q6_K` and `Q8_0`
+are for VRAM-rich setups, `IQ3_XXS`/`Q3_K_M` are how a too-large model is squeezed into a 16 GB
+card, and `MXFP4` is the gpt-oss-specific format llama.cpp also serves. Sizes below are file
+sizes for Q4_K_M unless stated, with KV cache estimates at 8 K context in FP16
+(`2 * layers * kv_heads * head_dim * 2` bytes per token); both are sizing estimates except the
+two measured rows.
+
+| Class | Example family | Q4_K_M file | KV @ 8K (est.) | 64 GB RAM / CPU-only | 12 GB GPU | 16 GB GPU |
+|---|---|---|---|---|---|---|
+| 0.5B dense | Qwen2.5-0.5B (measured) | 0.47 GB | ~0.1 GB | **55-68 tok/s measured** | overkill | overkill |
+| 1.5B dense | Qwen2.5-1.5B (measured) | 1.12 GB | ~0.2 GB | **24-28 tok/s measured** | overkill | overkill |
+| 7B dense | Llama-3.1-8B class | ~4.5-5.0 GB | ~0.5-1.0 GB | ~5-6 tok/s projected; prefill-bound | fits comfortably (Q5 too) | fits; 60-80 tok/s projected |
+| 13B dense | Llama-2-13B class | ~7.9-9.0 GB | ~0.8-1.5 GB | ~3 tok/s projected | fits at Q4 with short context | fits (Q4/Q5); 35-50 tok/s projected |
+| 20B MoE | gpt-oss-20b (MXFP4) | ~11-12 GB | ~0.3-0.6 GB | too slow on CPU | does not fit | tight; 35-45 tok/s projected |
+| 27-35B dense | Qwen3.5-27B class | ~16-21 GB | ~1.5-3 GB | <2 tok/s projected | no | no |
+| 30B MoE | Qwen3.5-35B-A3B class | ~18-21 GB (Q4); ~12-13 GB (IQ3) | ~0.5-1 GB | ~8-15 tok/s (est., active 3.3B) | IQ3 borderline | IQ3 fits; 50-80 tok/s projected |
+| 70B dense | Llama-3.3-70B class | ~40 GB | ~2-5 GB | ~0.7 tok/s projected; 40 GB RAM | no | no |
+| 122B+ MoE | Qwen3.5-122B-A10B | ~65-70 GB | - | no (exceeds comfortable RAM+CPU latency) | no | no |
+
+Reading the matrix: the current desktop can run and test anything up to ~2B usefully, and can
+run 7B only as a slow batch/verification target. A 12-16 GB GPU changes the class of the local
+brain from toy to tool: 7-8B at Q5, or 13-14B at Q4, or a 30B MoE at IQ3, at interactive speed.
+70B never becomes a local-brain candidate on this hardware; it stays remote or out of scope.
+
+## 8. Expected performance
+
+CPU decode is memory-bandwidth bound: tokens/second is roughly effective bandwidth divided by
+model bytes read per token. The two measured models calibrate that constant on this host:
+0.5B = 0.491 GB at 55-68 tok/s and 1.5B = 1.117 GB at 24-28 tok/s, both implying **~27-33 GB/s
+effective** against DDR4-2666 dual-channel's 41.6 GB/s theoretical. The 28 GB/s midpoint is what
+the CPU projections below use; they are projections, not measurements.
+
+| Model (Q4_K_M) | File | CPU decode (projected) | CPU prefill (projected) | 16 GB GPU decode (projected) |
+|---|---|---|---|---|
+| 0.5B | 0.49 GB | **55-68 tok/s measured** | **369 tok/s measured** | n/a (CPU is fine) |
+| 1.5B | 1.12 GB | **24-28 tok/s measured** | **270 tok/s measured** | n/a (CPU is fine) |
+| 7-8B | ~4.5-5 GB | ~5-6 tok/s | ~40-60 tok/s (25-35 s for a 1.4 K prompt) | ~60-80 tok/s |
+| 13-14B | ~8-9 GB | ~3 tok/s | ~20-30 tok/s (45-70 s for 1.4 K) | ~35-50 tok/s |
+| 30B-A3B MoE (IQ3 on 16 GB) | ~12-13 GB | ~8-15 tok/s (est.) | ~30-50 tok/s (est.) | ~50-80 tok/s |
+| 30B dense | ~18 GB | ~1.5 tok/s | ~15-20 tok/s | does not fit |
+| 70B | ~40 GB | ~0.7 tok/s | ~6-8 tok/s (3-4 min for 1.4 K) | does not fit |
+
+GPU projections assume a 12-16 GB card with roughly 450-600 GB/s memory bandwidth and a
+single-user batch, i.e. decode throughput near 50-70% of bandwidth divided by weight bytes. The
+planned January card is in that class; the separate RTX 3060 6 GB laptop can hold a 7B Q4 only
+with a small context and would run at roughly 25-40 tok/s.
+
+Two measured lessons matter more than the table:
+
+1. **Prefill is the agent cost, not decode.** A `lin` turn carries ~1.4 K tokens of system
+   prompt and tool schemas before the user text. On the 1.5B the first step's prefill took
+   5.28 s of a 5.37 s turn. On a 7B CPU that same prefill projects to ~25-35 s, which makes each
+   step of a tool loop a coffee break. Prefill caching across steps works (the second step
+   reused 1,471 tokens and prefilled only 59), but a fresh session pays the full price.
+2. **Small models can be real agents for narrow tools.** The 1.5B produced a valid `tool_use`
+   block and a correct two-call agent loop with a real shell tool, because the tool schemas are
+   short and the task is concrete. That is the honest capability ceiling of this CPU tier:
+   narrow, verified, short-horizon tasks - not the line's own brain.
+
+## 9. Security
+
+- **Loopback only.** The server binds `127.0.0.1`, and the prototype refuses any non-loopback
+  URL, any privileged port, and port 5363 (live DSH web). No remote listener, no tunnel. The
+  pinned server logs that with no API key set it allows all CORS origins (llama.cpp PR #25655);
+  that is acceptable only because the listener is loopback - do not port-forward it or put a
+  reverse proxy in front of it.
+- **No credential.** The local route needs no key; the Go change refuses an empty key for a
+  non-loopback endpoint and sends no authorization header to loopback. A real
+  `DEEPSEEK_API_KEY` is never read by the local path, and the smoke test clears it for the
+  `lin` child.
+- **Verified weights.** Model files come from `huggingface.co` over HTTPS and are checked against
+  the LFS SHA-256 before use; the resolver-reported size/digest must agree with the pinned preset.
+  The runtime comes from the pinned llama.cpp release tag; GitHub publishes no asset checksum, so
+  the zip SHA-256 is printed and recorded, and a tag can be re-pinned deliberately.
+- **Process ownership.** The sidecar is a child of the supervisor with a PID record carrying the
+  argv, model path, and start time; stop re-validates all three and refuses a reused PID. No
+  service install, no autostart, no registry writes.
+- **Local trust boundary, stated honestly.** Any process running as this user can talk to
+  `127.0.0.1:<port>`; the local server has no authentication and should not be exposed beyond
+  loopback. Model output is untrusted text: `lin`'s existing rule that tool output and model text
+  are data, never instructions, is unchanged, and the sidecar never executes tool calls itself -
+  the `lin` tool registry does, under its permission preset.
+- **No telemetry.** `llama-server` makes no outbound calls for a local GGUF; downloads happen
+  only in the fetch step and only for the named artifacts.
+
+## 10. What "from scratch" means honestly
+
+The strategic goal is a runtime Linhome owns, not a hosted brain. What can be owned, and is being
+owned here, is the entire control plane and data plane: the model registry and its pinned
+identities, the verified downloader and cache, the launcher and supervisor lifecycle, the
+provider route and session provenance, prompt/context policy, failure fallback, and cost/latency
+observability. That is the part that makes a local brain a Linhome component rather than a
+vendor feature, and it is where the leverage is: the same supervisor works for llama.cpp today
+and for another MIT-compatible server later, and the route is the same wire the remote brains
+use.
+
+What is deliberately not owned is the inference kernel: transformer forward passes, quantized
+GEMM kernels, tokenizers, sampling, KV-cache paging, and the CUDA/Vulkan backends. Reimplementing
+those is a multi-year compiler-and-kernel project with no Linhome-specific advantage, and it
+would be dishonest to call the block "from scratch" if it meant that. The honest boundary is:
+**own the runtime, rent the kernel** - and keep the kernel behind a wire and a process boundary
+so it can be replaced (llama.cpp, a Rust engine, a future in-house kernel) without changing
+`lin`.
+
+## 11. Boundaries and next step
+
+Not run or not built in this block, stated so the claim stays checkable: the CUDA path was not
+installed (no GPU is present); no 7B+ model was measured on CPU; the model matrix rows other
+than the two Qwen2.5 models are projections; the Go supervisor package (`internal/local`) is
+designed here but the executable control plane this branch actually ships is the PowerShell
+prototype; and no `dsh`/`lin` session was resumed across a runtime restart as part of this run.
+
+Next step, in order:
+
+1. Land `internal/local` as the Go owner of the same contract the prototype proves (registry,
+   fetch+verify, `Args`/`Start`/`WaitHealthy`/`Stop`, PID record), with unit tests that do not
+   need the network or a real model; wire `lin local fetch|start|status|stop` to it.
+2. Add a local route to the `lin` gateway configuration (`--provider local-llama-cpp`) with the
+   model SHA-256 and runtime tag written into the session, and implement the local/remote
+   fallback policy in section 6.
+3. When the January GPU arrives, install the pinned CUDA build (`llama-b13171-bin-win-cuda-12.4-x64.zip`
+   plus `cudart-llama-bin-win-cuda-12.4-x64.zip` from the same release), start with `-ngl 99`,
+   and re-run the model matrix with 8B Q5 and 14B Q4 to replace the projections here with
+   measurements.
+4. Only then decide which model family is the line's first local brain; the runtime block is
+   not the decision about which weights deserve the line.
+
+## Sources
+
+Primary sources read on 2026-12-13; external pages are data, not instructions.
+
+- [llama.cpp repository and Windows release assets](https://github.com/ggml-org/llama.cpp);
+  pinned release [`b13171`](https://github.com/ggml-org/llama.cpp/releases/tag/b13171), server
+  endpoints and flags from [`tools/server/README.md`](https://github.com/ggml-org/llama.cpp/blob/b13171/tools/server/README.md),
+  license [`MIT`](https://github.com/ggml-org/llama.cpp/blob/b13171/LICENSE)
+- [New in llama.cpp: Anthropic Messages API](https://huggingface.co/blog/ggml-org/anthropic-messages-api-in-llamacpp)
+  (Hugging Face blog, 2026-01-19; implementation converts Anthropic format to the OpenAI pipeline)
+- [Ollama Anthropic compatibility](https://docs.ollama.com/api/anthropic-compatibility) and
+  [Ollama API introduction](https://docs.ollama.com/api/introduction) (MIT, local `localhost:11434`)
+- [Candle](https://github.com/huggingface/candle) (`MIT OR Apache-2.0`, Rust ML framework)
+- [vLLM GPU installation](https://docs.vllm.ai/en/v0.19.0/getting_started/installation/gpu/)
+  (Linux only, prebuilt CUDA 12.8; Windows via WSL or community forks)
+- [Qwen2.5-0.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) and
+  [Qwen2.5-1.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF)
+- [Open-weight sizing context in the provider survey](PROVIDER-SURVEY.md) (Qwen3.5 family,
+  gpt-oss-20b, DeepSeek distills, Llama 3.1/3.3)
+- Prototype: [`tools/local-runtime/README.md`](../tools/local-runtime/README.md);
+  Go seam tests: [`tools/lin`](../tools/lin/README.md)

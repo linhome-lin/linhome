@@ -91,6 +91,28 @@ func TestChatUsageSafetyAndConfigurationFailures(t *testing.T) {
 	}
 }
 
+// A loopback base URL is a local inference server: it needs no API key and the
+// whole `lin chat` turn must complete without DEEPSEEK_API_KEY set.
+func TestChatLoopbackBaseURLNeedsNoKey(t *testing.T) {
+	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("DEEPSEEK_BASE_URL", "")
+	server := mockllm.NewServer(mockllm.TextResponse("local hello", mockllm.Usage{Input: 12, Output: 2}))
+	defer server.Close()
+
+	home := filepath.Join(t.TempDir(), "home")
+	code, stdout, stderr := runChatCLI(t, "", "chat", "--headless", "--json",
+		"--home", home, "--effort", "off", "--base-url", server.URL(), "task")
+	if code != exitOK {
+		t.Fatalf("loopback chat without a key: code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(stdout, "local hello") {
+		t.Fatalf("loopback chat stdout = %q, want the model text", stdout)
+	}
+	if server.RequestCount() == 0 {
+		t.Fatal("loopback chat never reached the local endpoint")
+	}
+}
+
 func TestChatHeadlessEndToEndAndJournalVerify(t *testing.T) {
 	requireWorkshopKey(t)
 	server := mockllm.NewServer(

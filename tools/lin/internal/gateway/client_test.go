@@ -46,6 +46,93 @@ func newTestClient(t *testing.T, handler http.HandlerFunc) *Client {
 	return client
 }
 
+func TestIsLoopbackBaseURL(t *testing.T) {
+	cases := []struct {
+		baseURL string
+		want    bool
+	}{
+		{"http://127.0.0.1:8080", true},
+		{"http://127.0.0.1:8080/v1", true},
+		{"http://127.0.0.2:8080", true},
+		{"http://localhost:8080", true},
+		{"http://[::1]:8080", true},
+		{"https://127.0.0.1:8443", true},
+		{"http://10.0.0.5:8080", false},
+		{"http://example.com", false},
+		{"https://api.deepseek.com/anthropic", false},
+		{"ftp://127.0.0.1:21", false},
+		{"", false},
+		{"not a url", false},
+	}
+	for _, testCase := range cases {
+		if got := IsLoopbackBaseURL(testCase.baseURL); got != testCase.want {
+			t.Errorf("IsLoopbackBaseURL(%q) = %v, want %v", testCase.baseURL, got, testCase.want)
+		}
+	}
+}
+
+func TestNewAllowsAnonymousLoopback(t *testing.T) {
+	for _, baseURL := range []string{"http://127.0.0.1:8080", "http://localhost:8080"} {
+		client, err := New(Config{BaseURL: baseURL})
+		if err != nil {
+			t.Fatalf("New(%q) without a key: %v", baseURL, err)
+		}
+		if client.apiKey != "" {
+			t.Fatalf("New(%q) apiKey = %q, want empty", baseURL, client.apiKey)
+		}
+	}
+}
+
+func TestNewRejectsAnonymousRemote(t *testing.T) {
+	for _, baseURL := range []string{"https://api.deepseek.com/anthropic", "http://10.0.0.5:8080"} {
+		_, err := New(Config{BaseURL: baseURL})
+		if err == nil {
+			t.Fatalf("New(%q) without a key succeeded, want MISSING_CREDENTIAL", baseURL)
+		}
+		if !IsCode(err, CodeMissingCredential) {
+			t.Fatalf("New(%q) error code = %q, want %q", baseURL, ErrorCode(err), CodeMissingCredential)
+		}
+	}
+}
+
+func TestStreamLoopbackAnonymousSendsNoAuthorization(t *testing.T) {
+	var received http.Header
+	client := newAnonymousLoopbackClient(t, func(writer http.ResponseWriter, request *http.Request) {
+		received = request.Header.Clone()
+		writer.Header().Set("content-type", "text/event-stream")
+		io.WriteString(writer, fullTurnSSE())
+	})
+	_, err := client.Stream(context.Background(), Request{
+		Model:     "local-model",
+		Messages:  []Message{{Role: "user", Content: []ContentBlock{{Type: "text", Text: "hi"}}}},
+		MaxTokens: 16,
+		Effort:    EffortOff,
+	}, nil)
+	if err != nil {
+		t.Fatalf("stream: %v", err)
+	}
+	if received.Get("authorization") != "" || received.Get("x-api-key") != "" {
+		t.Fatalf("loopback request carried a credential: authorization=%q x-api-key=%q",
+			received.Get("authorization"), received.Get("x-api-key"))
+	}
+	if received.Get("anthropic-version") != AnthropicVersion {
+		t.Fatalf("anthropic-version = %q, want %q", received.Get("anthropic-version"), AnthropicVersion)
+	}
+}
+
+// newAnonymousLoopbackClient starts an httptest endpoint (always loopback) and
+// returns a client that carries no API key.
+func newAnonymousLoopbackClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client, err := New(Config{BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("new anonymous loopback client: %v", err)
+	}
+	return client
+}
+
 func TestStreamTranslatesBlocksUsageAndReplay(t *testing.T) {
 	var chunks []StreamChunk
 	client := newTestClient(t, func(writer http.ResponseWriter, request *http.Request) {
