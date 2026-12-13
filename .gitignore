@@ -9,6 +9,7 @@ lib/
 pnpm-debug.log
 .pnpm-store/
 .cache/
+.soak/
 examples/*/*.jsonl
 .storages/
 .sessions/
