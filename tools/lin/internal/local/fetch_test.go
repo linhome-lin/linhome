@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,37 @@ func TestParseResolveHopsFallsBackToContentLengthAndETag(t *testing.T) {
 	}
 	if resolved.SHA256 != digest {
 		t.Errorf("sha = %q, want %q", resolved.SHA256, digest)
+	}
+}
+
+// TestParseResolveHopsPrefersLinkedDigestOverXetETag pins the Hugging Face Xet
+// shape measured for the 7B artifact: the redirect hop publishes the LFS
+// SHA-256 in X-Linked-ETag, while the final CDN object reports its Xet hash as
+// the plain ETag. The linked LFS digest must win; otherwise the pinned-digest
+// cross-check rejects a correctly pinned model.
+func TestParseResolveHopsPrefersLinkedDigestOverXetETag(t *testing.T) {
+	const lfsDigest = "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
+	const xetDigest = "8a45e4e923f03f4106bcc375cb83fc383c2c570529acb2085c6468df10b50ad5"
+	hop1 := ResolveHop{Status: http.StatusFound, Header: http.Header{
+		"X-Linked-Size": {"4683074240"},
+		"X-Linked-Etag": {`"` + lfsDigest + `"`},
+		"X-Repo-Commit": {"8911e8a47f92bac19d6f5c64a2e2095bd2f7d031"},
+	}}
+	hop2 := ResolveHop{Status: http.StatusOK, Header: http.Header{
+		"Etag": {"\"" + xetDigest + "\""},
+	}, ContentLength: 4683074240}
+	resolved, err := ParseResolveHops([]ResolveHop{hop1, hop2})
+	if err != nil {
+		t.Fatalf("ParseResolveHops: %v", err)
+	}
+	if resolved.SHA256 != lfsDigest {
+		t.Errorf("sha = %q, want the linked LFS digest %q (not the Xet ETag)", resolved.SHA256, lfsDigest)
+	}
+	if resolved.Size != 4683074240 {
+		t.Errorf("size = %d, want 4683074240", resolved.Size)
+	}
+	if resolved.Commit != "8911e8a47f92bac19d6f5c64a2e2095bd2f7d031" {
+		t.Errorf("commit = %q", resolved.Commit)
 	}
 }
 
@@ -227,6 +259,43 @@ func TestDownloadRejectsDigestMismatch(t *testing.T) {
 	}
 	if _, statErr := os.Stat(destination + ".part"); !os.IsNotExist(statErr) {
 		t.Fatal("a digest-mismatched partial file was kept")
+	}
+}
+
+// TestDownloadFollowsCDNRedirect pins the transfer-client behavior that the
+// Hugging Face Xet and GitHub release CDNs require: the resolve URL answers
+// 302 to a CDN object URL, and the download must follow it. The default client
+// (nil) is the production path; the test server is HTTP so the HTTPS-downgrade
+// guard does not apply to a plain HTTP chain.
+func TestDownloadFollowsCDNRedirect(t *testing.T) {
+	payload := testPayload()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/resolve/main/model.bin":
+			http.Redirect(writer, request, "/cdn-bridge/model.bin", http.StatusFound)
+		case "/cdn-bridge/model.bin":
+			writer.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			writer.Write(payload)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	destination := filepath.Join(t.TempDir(), "model.bin")
+	verified, err := downloadFile(context.Background(), nil, server.URL+"/resolve/main/model.bin", destination,
+		int64(len(payload)), sha256HexOf(payload), false, false, nil)
+	if err != nil {
+		t.Fatalf("downloadFile(redirect): %v", err)
+	}
+	if verified.Status != "DOWNLOADED" || verified.SHA256 != sha256HexOf(payload) {
+		t.Errorf("verified = %+v", verified)
+	}
+	contents, err := os.ReadFile(destination)
+	if err != nil {
+		t.Fatalf("read destination: %v", err)
+	}
+	if !bytes.Equal(contents, payload) {
+		t.Fatal("downloaded bytes differ from the served payload")
 	}
 }
 

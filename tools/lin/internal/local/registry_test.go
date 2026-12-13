@@ -41,6 +41,23 @@ func TestPinnedRegistryMatchesPrototype(t *testing.T) {
 	if onePointFive.Size != 1117320736 {
 		t.Errorf("1.5B size = %d, want 1117320736", onePointFive.Size)
 	}
+	seven, err := LookupModel("qwen2.5-7b")
+	if err != nil {
+		t.Fatalf("LookupModel(qwen2.5-7b): %v", err)
+	}
+	if seven.Repo != "bartowski/Qwen2.5-7B-Instruct-GGUF" || seven.File != "Qwen2.5-7B-Instruct-Q4_K_M.gguf" {
+		t.Fatalf("7B spec = %+v", seven)
+	}
+	if seven.Size != 4683074240 {
+		t.Errorf("7B size = %d, want 4683074240", seven.Size)
+	}
+	const sevenSHA = "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
+	if seven.SHA256 != sevenSHA {
+		t.Errorf("7B sha = %q, want %q", seven.SHA256, sevenSHA)
+	}
+	if seven.ParamsB < MinCheckpointContinuationParamsB {
+		t.Errorf("7B preset params = %.1f, want >= the %.1fB checkpoint tier", seven.ParamsB, MinCheckpointContinuationParamsB)
+	}
 
 	variants := RuntimeVariants()
 	if len(variants) < 2 {

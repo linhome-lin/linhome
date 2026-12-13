@@ -1,9 +1,9 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
-M6 context compaction/checkpoint layer, the M7 native terminal UI, and the M9 local-route context
-preflight on branch `lin/m9-preflight` (tool version `0.8.0`):
+M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
+preflight, and the M10 7B local-tier validation on branch `lin/m10-7b` (tool version `0.8.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -75,6 +75,12 @@ preflight on branch `lin/m9-preflight` (tool version `0.8.0`):
   and the checkpoint framing plus a minimum model tier (7B+) make small CPU models'
   post-compaction echoing visible instead of silent. Evidence and remaining blockers:
   [docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md).
+- **M10 — the 7B local tier.** A pinned Qwen2.5-7B-Instruct Q4_K_M preset (`qwen2.5-7b`) is
+  fetched and verified by `lin local`, runs on the CPU box at an 8K window, and **continues
+  through a compaction checkpoint** — including the exact M9 replay prompt that the 1.5B echoed.
+  The fetch also fixed two Hugging Face Xet-repository defects (LFS digest priority, CDN redirect
+  following). CPU latency is the honest limit (≈6 tok/s decode, 30–71 s agentic turns); staged
+  compaction above the local window remains open. Evidence: [docs/M10-7B.md](../../docs/M10-7B.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -662,9 +668,10 @@ text is background, must not be restated, and that the next output must be the n
 action; the system prompt carries the same rule. `lin compact` reports a warning when the local
 summarizer is below the 7B checkpoint-continuation tier, and `--if-over-threshold` (the automatic
 policy) refuses to write a checkpoint with such a model unless `--allow-small-model` is passed —
-the measured 1.5B tier echoes the checkpoint instead of continuing (M8 §5, failure 1). `lin
-compact` also preflights its summarization call against the local window (tool-result trimming
-only, no history drop) and fails cleanly before any HTTP send when the selected region cannot fit.
+the measured 1.5B tier echoes the checkpoint instead of continuing (M8 §5, failure 1); the 7B tier
+continues it (M10 — see below). `lin compact` also preflights its summarization call against the
+local window (tool-result trimming only, no history drop) and fails cleanly before any HTTP send
+when the selected region cannot fit.
 
 ```powershell
 # local resume that overflows now fails cleanly before the server sees it
@@ -680,6 +687,49 @@ cd tools\lin
 go test ./internal/chat -run 'TestPreflight|TestResumeBackfills|TestCheckpoint|TestLocalRoutePreflight'
 go test ./internal/local -run 'TestProbeProps|TestCountTokens|TestParamsBillions'
 go test ./cmd/lin -run 'TestChatLocalRouteCLI|TestCompactCLI'
+```
+
+## M10: the 7B local tier (`qwen2.5-7b`)
+
+M9 left one blocker as a recommendation rather than a measurement: no local model above 1.5B
+existed on this CPU box, so post-compaction continuation at 7B+ was unproven. M10 pins and fetches
+a real 7B GGUF and measures it on the same CPU-only host at an 8K window. Full evidence:
+[docs/M10-7B.md](../../docs/M10-7B.md).
+
+**Pinned artifact.** `qwen2.5-7b` = `bartowski/Qwen2.5-7B-Instruct-GGUF` /
+`Qwen2.5-7B-Instruct-Q4_K_M.gguf`, 4,683,074,240 bytes, SHA-256
+`65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423` (the official Qwen GGUF repo
+publishes 7B Q4_K_M as two shards; the registry holds one verified file per preset). The fetch
+fixed the two defects that a Hugging Face **Xet-backed** repository exposed: the resolver lets the
+redirect hop's LFS SHA-256 (`X-Linked-ETag`) win over the CDN object's Xet-hash `ETag`, and the
+transfer client now follows the CDN redirect chain while the pinned size/SHA-256 stay the trust
+anchor. `lin local list` shows all three presets and their cache state.
+
+**Measured tier facts (CPU, 8 threads, 8K, `-ngl 0`).** Start wall 23.9 s (4.2 s of it is
+llama-server's own load; ~11.4 s is the full SHA-256 verification) and ≈7.9 GB server RSS. On a
+realistic 1,702-token agent prompt: **56.7 tok/s prefill** (30.0 s TTFT) and **6.2 tok/s decode**;
+steady-state decode 5.96–8.44 tok/s. A fresh tool-using turn costs 30–71 s; a cached continuation
+turn 13–24 s; local compaction 24–83 s.
+
+**Checkpoint continuation.** 7B compacts a session and then *acts* on the checkpoint: both measured
+continuation turns started with a tool call and completed (exit 0), and the exact M9 replay — same
+79-event session state, same 1,863-token prompt that the 1.5B echoed — answered
+`SOAK_MARKER_7311` via the `read` tool in 23.9 s. The shipped DSH readers accept both journals
+(`reader-check RESULT=OK`, `ui-read` 21/21, shipped `write-probe` + re-verify). Still open:
+**staged compaction of a region larger than the local window** (7B does not change it: the
+summarization preflight refuses cleanly, nothing is sent), and CPU 7B is batch-paced, not
+interactive — the first comfortable daily host is a 12–16 GB GPU (projections in the M10 note).
+
+```powershell
+# fetch + run the pinned 7B tier (CPU, loopback only, no credential)
+lin local fetch --model qwen2.5-7b --cache-root <cache>
+lin local start --model qwen2.5-7b --cache-root <cache> --ctx 8192 --threads 8
+lin chat --headless --json --home <home> --provider local --base-url http://127.0.0.1:<port> `
+  --model qwen2.5-7b --effort off --local-cache-root <cache> "task"
+lin local stop --cache-root <cache>
+
+# offline tests for the fetch/registry changes (no network)
+go test ./internal/local -run 'TestPinnedRegistry|TestParseResolveHops|TestDownload'
 ```
 
 ## Local runtime owner (`lin local`)
@@ -783,8 +833,10 @@ scrolling transcript, live deltas, status line, paste-safe editor, session picke
 `/help`, `/new`, `/sessions`, `/resume`, `/model`, `/provider`, `/local`, `/compact`, `/memory`,
 `/quit` commands; the local-route context preflight, `model/selection` backfill on resume, and the
 checkpoint-continuation tier policy were delivered in M9 (see
-[docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md)). Still open: a local model above the 1.5B tier
-to prove post-compaction continuation (~7B+ recommended; not measured on this CPU), staged
+[docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md)); the 7B local tier that proves post-compaction
+continuation on this CPU was delivered and measured in M10 (see
+[docs/M10-7B.md](../../docs/M10-7B.md) — CPU 7B is batch-paced; a 12–16 GB GPU remains the
+interactive-host target). Still open: staged
 compaction of a region larger than the local window, interactive approvals (and a
 permission-policy switcher), mouse
 support, images/attachments and Markdown rendering, `/fork` branching, background

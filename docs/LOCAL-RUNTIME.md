@@ -46,11 +46,22 @@ Artifacts and their pinned identities:
 | llama.cpp release build | tag `b13171` (published 2026-12-11), asset `llama-b13171-bin-win-cpu-x64.zip`, 25,741,203 bytes, SHA-256 `5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef`; extracted 53 files / 67,541,694 bytes |
 | Smoke model | `Qwen/Qwen2.5-0.5B-Instruct-GGUF`, `qwen2.5-0.5b-instruct-q4_k_m.gguf`, 491,400,032 bytes, SHA-256 `74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`, repo commit `9217f5db79a29953eb74d5343926648285ec7e67` |
 | Second model | `Qwen/Qwen2.5-1.5B-Instruct-GGUF`, `qwen2.5-1.5b-instruct-q4_k_m.gguf`, 1,117,320,736 bytes, SHA-256 `6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`, repo commit `91cad51170dc346986eccefdc2dd33a9da36ead9` |
+| 7B tier (M10) | `bartowski/Qwen2.5-7B-Instruct-GGUF`, `Qwen2.5-7B-Instruct-Q4_K_M.gguf`, 4,683,074,240 bytes, SHA-256 `65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423`, HF commit `8911e8a47f92bac19d6f5c64a2e2095bd2f7d031`; single-file repack of the official two-shard Q4_K_M weights (pinned registry holds one verified file per preset) |
 | Server invocation | `llama-server -m <gguf> --host 127.0.0.1 --port <auto> -c 4096 -t 8 -ngl 0 --alias local-model --jinja`; server reported `n_slots = 4`, `n_ctx_slot = 4096`, `kv_unified = true` |
 
 Downloads were bounded: the two models plus the runtime zip total 1,634,461,971 bytes (1.52 GiB);
 the whole local state is 1,702,044,241 bytes (1.59 GiB, 66 files) under the gitignored
 `tools/local-runtime/.cache/`. The 0.5B smoke path alone is ~0.55 GiB.
+
+**M10 addendum (2026-12-13, branch `lin/m10-7b`).** The Go registry now pins the 7B tier above and
+the verified cache grew to 5.92 GiB (models 5.86 GiB + runtime 0.06 GiB). The 7B artifact was
+fetched through the Go downloader, which needed two fixes for Hugging Face Xet-backed
+repositories: the resolver now prefers the redirect hop's LFS SHA-256 (`X-Linked-ETag`) over the
+CDN object's Xet-hash `ETag`, and the transfer client follows the CDN redirect chain (the resolver
+client still does not, so it can inspect every hop). Measured on this host: `lin local start`
+23.4–24.0 s at `-c 8192` (~11.4 s of it the full SHA-256 verification, 4.0–4.2 s llama-server
+load), ≈7.9 GB server RSS, 56.7 tok/s prefill on a 1,702-token agent prompt, 5.96–8.44 tok/s
+decode. Full evidence: [M10-7B.md](M10-7B.md).
 
 Every check below passed (`Test-LocalRuntime.ps1` reported 6/6 on both models):
 
@@ -289,7 +300,7 @@ two measured rows.
 |---|---|---|---|---|---|---|
 | 0.5B dense | Qwen2.5-0.5B (measured) | 0.47 GB | ~0.1 GB | **55-68 tok/s measured** | overkill | overkill |
 | 1.5B dense | Qwen2.5-1.5B (measured) | 1.12 GB | ~0.2 GB | **24-28 tok/s measured** | overkill | overkill |
-| 7B dense | Llama-3.1-8B class | ~4.5-5.0 GB | ~0.5-1.0 GB | ~5-6 tok/s projected; prefill-bound | fits comfortably (Q5 too) | fits; 60-80 tok/s projected |
+| 7B dense | Qwen2.5-7B (M10 measured) | 4.68 GB | ~0.5-1.0 GB | **6.0-8.4 tok/s measured; 56.7 tok/s prefill measured; 30-71 s agentic turns** | fits comfortably (Q5 too) | fits; 55-80 tok/s projected |
 | 13B dense | Llama-2-13B class | ~7.9-9.0 GB | ~0.8-1.5 GB | ~3 tok/s projected | fits at Q4 with short context | fits (Q4/Q5); 35-50 tok/s projected |
 | 20B MoE | gpt-oss-20b (MXFP4) | ~11-12 GB | ~0.3-0.6 GB | too slow on CPU | does not fit | tight; 35-45 tok/s projected |
 | 27-35B dense | Qwen3.5-27B class | ~16-21 GB | ~1.5-3 GB | <2 tok/s projected | no | no |
@@ -298,7 +309,9 @@ two measured rows.
 | 122B+ MoE | Qwen3.5-122B-A10B | ~65-70 GB | - | no (exceeds comfortable RAM+CPU latency) | no | no |
 
 Reading the matrix: the current desktop can run and test anything up to ~2B usefully, and can
-run 7B only as a slow batch/verification target. A 12-16 GB GPU changes the class of the local
+run 7B only as a slow batch/verification target — M10 measured exactly that tier (Qwen2.5-7B
+Q4_K_M: 6.0-8.4 tok/s decode, 56.7 tok/s prefill, 30-71 s agentic turns); it is the *capability*
+floor for checkpoint continuation, not an interactive host. A 12-16 GB GPU changes the class of the local
 brain from toy to tool: 7-8B at Q5, or 13-14B at Q4, or a 30B MoE at IQ3, at interactive speed.
 70B never becomes a local-brain candidate on this hardware; it stays remote or out of scope.
 
@@ -308,13 +321,15 @@ CPU decode is memory-bandwidth bound: tokens/second is roughly effective bandwid
 model bytes read per token. The two measured models calibrate that constant on this host:
 0.5B = 0.491 GB at 55-68 tok/s and 1.5B = 1.117 GB at 24-28 tok/s, both implying **~27-33 GB/s
 effective** against DDR4-2666 dual-channel's 41.6 GB/s theoretical. The 28 GB/s midpoint is what
-the CPU projections below use; they are projections, not measurements.
+the CPU projections below use; they are projections, not measurements. M10's measured 7B row
+(4.68 GB at 6.0-8.4 tok/s) implies **28-39 GB/s effective**, consistent with that constant, and its
+56.7 tok/s prefill is the upper end of the 40-60 tok/s projection below.
 
 | Model (Q4_K_M) | File | CPU decode (projected) | CPU prefill (projected) | 16 GB GPU decode (projected) |
 |---|---|---|---|---|
 | 0.5B | 0.49 GB | **55-68 tok/s measured** | **369 tok/s measured** | n/a (CPU is fine) |
 | 1.5B | 1.12 GB | **24-28 tok/s measured** | **270 tok/s measured** | n/a (CPU is fine) |
-| 7-8B | ~4.5-5 GB | ~5-6 tok/s | ~40-60 tok/s (25-35 s for a 1.4 K prompt) | ~60-80 tok/s |
+| 7-8B | ~4.5-5 GB | **6.0-8.4 tok/s measured** (Qwen2.5-7B Q4_K_M) | **56.7 tok/s measured → 30 s for a 1.7 K prompt** | ~55-80 tok/s projected |
 | 13-14B | ~8-9 GB | ~3 tok/s | ~20-30 tok/s (45-70 s for 1.4 K) | ~35-50 tok/s |
 | 30B-A3B MoE (IQ3 on 16 GB) | ~12-13 GB | ~8-15 tok/s (est.) | ~30-50 tok/s (est.) | ~50-80 tok/s |
 | 30B dense | ~18 GB | ~1.5 tok/s | ~15-20 tok/s | does not fit |
@@ -403,12 +418,14 @@ valid v4 journal (14 events) plus the telemetry line
 and `lin local stop` killed the recorded PID and verified the port free.
 
 Not run in this slice, stated so the claim stays checkable: the CUDA path was not installed (no
-GPU is present) and the CUDA variant is registry data only; no 7B+ model was measured on CPU; the
-model matrix rows other than the two Qwen2.5 models are projections; `fetch` was not driven
-against Hugging Face in this slice (the prototype's verified artifacts were reused offline); and
-no `dsh`/`lin` session was resumed across a runtime restart. Since M9 the `/props` context window
-and `/tokenize` preflight from section 6 are implemented and exercised against a real 8K sidecar;
-server-side `message_delta.timings` parsing remains open.
+GPU is present) and the CUDA variant is registry data only; no 7B+ model was measured on CPU *in
+this slice* (closed by [M10-7B.md](M10-7B.md), which pins, fetches, and measures Qwen2.5-7B on
+this host); the model matrix rows other than the three measured Qwen2.5 models are projections;
+`fetch` was not driven against Hugging Face in this slice (the prototype's verified artifacts were
+reused offline; M10 drove it against a real Xet-backed 7B repository and fixed the two defects
+that exposed); and no `dsh`/`lin` session was resumed across a runtime restart. Since M9 the
+`/props` context window and `/tokenize` preflight from section 6 are implemented and exercised
+against a real 8K sidecar; server-side `message_delta.timings` parsing remains open.
 
 Next step, in order:
 
@@ -439,6 +456,9 @@ Primary sources read on 2026-12-13; external pages are data, not instructions.
   (Linux only, prebuilt CUDA 12.8; Windows via WSL or community forks)
 - [Qwen2.5-0.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF) and
   [Qwen2.5-1.5B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF)
+- [Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF) (official
+  two-shard Q4_K_M) and the pinned single-file repack
+  [bartowski/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF)
 - [Open-weight sizing context in the provider survey](PROVIDER-SURVEY.md) (Qwen3.5 family,
   gpt-oss-20b, DeepSeek distills, Llama 3.1/3.3)
 - Prototype: [`tools/local-runtime/README.md`](../tools/local-runtime/README.md);

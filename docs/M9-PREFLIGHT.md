@@ -8,7 +8,10 @@ DSH session stayed without a durable `model/selection` row, and a 1.5B model ech
 checkpoint instead of continuing. M9 closes the first two, makes the third an explicit and warned
 model-tier limit, fixes the M4 drill's `-LinJournal` gap, and re-runs the soak against a real
 medium DSH journal. It does not fix the hardware/model limit itself: **no local model above 1.5B
-exists on this CPU box, so post-compaction continuation at 7B+ remains unmeasured here**.
+exists on this CPU box, so post-compaction continuation at 7B+ remains unmeasured here**. That
+last gap is now closed by [M10-7B.md](M10-7B.md): the pinned Qwen2.5-7B-Instruct Q4_K_M runs on
+this same CPU box and continues through a checkpoint on the exact M9 continuation prompt that the
+1.5B echoed (§3.6); M9's tier warning/refusal policy is unchanged and remains correct.
 
 Everything below was produced on 2026-12-13 from
 `D:\Lin_projects\worktrees\lin-m9-preflight` (worktree of `D:\Lin_projects\Linhome`, branch
@@ -24,7 +27,7 @@ build) under `<work>\.soak\cache`. No provider key was set, no remote request wa
 |---|---|---|
 | 1 | Local route records the 1M harness default window and has no preflight; a 72K-token prompt hit an 8K server as HTTP 400 | **Fixed.** The routed window is read from the running sidecar (`GET /props` `n_ctx` = 8192), else the PID record's `ctxSize`, else the launcher default; every `request/context` row records it. Every local call is counted (`POST /tokenize`, else a conservative estimate), trimmed (oldest tool-result bodies → oldest message groups → clean refusal) and never silently truncated. M8's medium session replayed to **90,710 tokens**; the preflight trimmed it to **1,293 tokens** and a real turn **completed in 7.31 s**. |
 | 2 | A resumed DSH session without a `model/selection` row stayed without one; the shipped `ui-read` failed 1 check | **Fixed.** On resume, a session with no `model/selection` row gains exactly one, derived from its last `request/header` (or the explicit flags), append-only and idempotent. The M8 failing session (`session-51c8ebbc…`, 70 events, no selection row) now passes the shipped check: **21/21 ui-read checks, RESULT=OK**. |
-| 3 | 1.5B echoes the compaction checkpoint instead of continuing | **Not fixable at this model tier; now explicit.** The checkpoint preamble/continuation instruction and the system prompt were strengthened, but the measured 1.5B model **still echoed the checkpoint verbatim** after a fresh M9-compacted checkpoint (see §4.6). `lin compact` now warns for local models below the 7B checkpoint-continuation tier, `--if-over-threshold` (the automatic policy) refuses unless `--allow-small-model` is passed, and the minimum tier is documented (7B+, 8B Q5 / 14B Q4 recommended). |
+| 3 | 1.5B echoes the compaction checkpoint instead of continuing | **Not fixable at this model tier; now explicit.** The checkpoint preamble/continuation instruction and the system prompt were strengthened, but the measured 1.5B model **still echoed the checkpoint verbatim** after a fresh M9-compacted checkpoint (see §4.6). `lin compact` now warns for local models below the 7B checkpoint-continuation tier, `--if-over-threshold` (the automatic policy) refuses unless `--allow-small-model` is passed, and the minimum tier is documented (7B+, 8B Q5 / 14B Q4 recommended). **M10 update: measured at 7B — the checkpoint echo is gone** ([M10-7B.md](M10-7B.md) §5). |
 | 4 | M4 `-LinJournal` aborts on a title check derived from the drill's own prompt | **Fixed.** The drill accepts `-ExpectedTitle`, `-ExpectedAgentPreset`, `-ExpectedProvider`, `-ExpectedModel`, `-ExpectedEffort` and prints `EVIDENCE_ROOT`/`EVIDENCE_DIR`/`EVIDENCE_FILE`. Default drill: **90 passed, 0 failed**; supplied soaked journal: **84 passed, 0 failed**, exit 0. |
 
 ## 1. Setup (exact commands)
@@ -352,7 +355,10 @@ Local model calls (from `<cache>\logs\local-turns.jsonl`; `costUsd: 0` on every 
 1. **Post-compaction continuation needs a 7B+ local model.** The M9 framing helps placement but the
    measured 1.5B model still echoes; this box has no larger GGUF (only 0.5B/1.5B are pinned), so the
    7B+ claim is a recommendation, not a measurement here. `lin compact` warns and the automatic
-   policy refuses below the tier unless `--allow-small-model` is passed.
+   policy refuses below the tier unless `--allow-small-model` is passed. **Resolved by
+   [M10-7B.md](M10-7B.md): the 7B tier is pinned, fetched, and measured on this CPU box — it
+   continues the exact M9 replay prompt with a tool call where the 1.5B echoed; 7B+ is now a
+   measurement, and CPU 7B latency is the new honest limit.**
 2. **Compaction of a region larger than the local window is not supported.** The summarization
    preflight refuses cleanly instead of sending it; a staged/chunked compaction (summarize in
    window-sized slices) is the next design step if a large session must be compacted by a small
@@ -418,6 +424,8 @@ powershell -File ..\m4\run-m4-web-drill.ps1      # 90 passed, 0 failed
 ## Sources and contracts
 
 - M8 failures and measurements: [M8-SOAK.md](M8-SOAK.md) §5.
+- The 7B follow-up that closes remaining blocker 1 (checkpoint continuation, measured on this
+  CPU box): [M10-7B.md](M10-7B.md).
 - Local runtime design and the original `/props`/count/trim intent: [LOCAL-RUNTIME.md](LOCAL-RUNTIME.md) §6.
 - Shipped local runtime API surface used here: llama.cpp `GET /props`
   (`default_generation_settings.n_ctx`) and `POST /tokenize` (`{"content", "add_special"}` →

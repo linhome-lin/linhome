@@ -176,7 +176,7 @@ func cachedModel(destination string, expectedSize int64, expectedSHA string, all
 // produces a usable-looking artifact.
 func downloadFile(ctx context.Context, client *http.Client, rawURL, destination string, expectedSize int64, expectedSHA string, force, allowUnpinned bool, progress func(Progress)) (VerifiedFile, error) {
 	if client == nil {
-		client = NewHTTPClient()
+		client = NewDownloadClient()
 	}
 	destination, err := SafePath(destination, "download destination")
 	if err != nil {
@@ -359,13 +359,15 @@ type progressReporter struct {
 	start    time.Time
 	last     int64
 	lastEmit int64
+	lastTime time.Time
 	written  int64
 	total    int64
 	callback func(Progress)
 }
 
 func newProgressReporter(url, path string, offset, total int64, callback func(Progress)) *progressReporter {
-	return &progressReporter{url: url, path: path, start: time.Now(), last: offset, written: offset, total: total, callback: callback, lastEmit: offset}
+	now := time.Now()
+	return &progressReporter{url: url, path: path, start: now, last: offset, lastEmit: offset, lastTime: now, written: offset, total: total, callback: callback}
 }
 
 // Write implements io.Writer.
@@ -384,12 +386,14 @@ func (reporter *progressReporter) Write(data []byte) (int, error) {
 
 // emit reports the current progress.
 func (reporter *progressReporter) emit() {
-	elapsed := time.Since(reporter.start).Seconds()
+	now := time.Now()
+	interval := now.Sub(reporter.lastTime).Seconds()
 	perSecond := 0.0
-	if elapsed > 0 {
-		perSecond = float64(reporter.written-reporter.last) / elapsed
+	if interval > 0 {
+		perSecond = float64(reporter.written-reporter.last) / interval
 	}
 	reporter.last = reporter.written
+	reporter.lastTime = now
 	percent := 0.0
 	if reporter.total > 0 {
 		percent = float64(reporter.written) / float64(reporter.total) * 100

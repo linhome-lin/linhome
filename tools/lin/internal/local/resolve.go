@@ -32,9 +32,10 @@ type ResolveHop struct {
 	ContentLength int64
 }
 
-// NewHTTPClient returns the artifact HTTP client: bounded timeouts and redirects
-// disabled at the client layer (the resolver follows them explicitly so every
-// hop's headers can be inspected).
+// NewHTTPClient returns the artifact *resolver* HTTP client: bounded timeouts
+// and redirects disabled at the client layer (the resolver follows them
+// explicitly so every hop's headers can be inspected). Downloads use
+// NewDownloadClient instead.
 func NewHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 10 * time.Minute,
@@ -44,10 +45,40 @@ func NewHTTPClient() *http.Client {
 	}
 }
 
+// NewDownloadClient returns the artifact *transfer* client. It follows the CDN
+// redirect chain that Hugging Face (LFS and Xet-backed repositories) and GitHub
+// release assets answer with; the resolver client deliberately does not, so the
+// resolver can inspect every hop's identity headers. The redirect count is
+// bounded, an HTTPS request may not be redirected down to HTTP, and the pinned
+// size/SHA-256 remain the trust anchor: a hostile redirect cannot produce a
+// verified artifact.
+func NewDownloadClient() *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Minute,
+		CheckRedirect: func(request *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("local: too many redirects downloading %s", request.URL.Redacted())
+			}
+			if request.URL.Scheme != "https" && len(via) > 0 && via[0].URL.Scheme == "https" {
+				return fmt.Errorf("local: refusing non-HTTPS redirect to %s", request.URL.Redacted())
+			}
+			return nil
+		},
+	}
+}
+
 // ParseResolveHops extracts the resolver identity from a redirect chain. The
 // rules match the prototype's header parser: size from X-Linked-Size (else the
 // final 200 Content-Length), digest from X-Linked-ETag or a 64-hex ETag, and
 // commit from X-Repo-Commit. At least one identity field must be present.
+//
+// The X-Linked-ETag on the redirect hop is the artifact's LFS SHA-256. On a
+// Hugging Face Xet-backed repository the final CDN object reports its *Xet*
+// content hash as the plain ETag instead, so a later hop's ETag must never
+// overwrite a linked LFS digest: prefer a linked digest anywhere in the chain
+// and fall back to a 64-hex object ETag only when no hop published one.
+// (Measured 2026-12-13 on the pinned 7B Q4_K_M artifact: the redirect hop
+// carried the LFS SHA-256 while the CDN hop's ETag was the Xet hash.)
 func ParseResolveHops(hops []ResolveHop) (ResolvedFile, error) {
 	if len(hops) == 0 {
 		return ResolvedFile{}, journal.Dataf("local: empty Hugging Face resolver response")
@@ -62,11 +93,17 @@ func ParseResolveHops(hops []ResolveHop) (ResolvedFile, error) {
 		}
 		if digest := normalizeDigest(hop.Header.Get("X-Linked-ETag")); digest != "" {
 			resolved.SHA256 = digest
-		} else if digest := normalizeDigest(hop.Header.Get("ETag")); digest != "" {
-			resolved.SHA256 = digest
 		}
 		if commit := strings.ToLower(strings.TrimSpace(hop.Header.Get("X-Repo-Commit"))); isHex(commit, 7, 64) {
 			resolved.Commit = commit
+		}
+	}
+	if resolved.SHA256 == "" {
+		for _, hop := range hops {
+			if digest := normalizeDigest(hop.Header.Get("ETag")); digest != "" {
+				resolved.SHA256 = digest
+				break
+			}
 		}
 	}
 	if resolved.Size == 0 {

@@ -144,6 +144,24 @@ var modelRegistry = []ModelSpec{
 		CtxHint:  8192,
 		Comment:  "1.5B CPU smoke model with a tool-capable template",
 	},
+	{
+		// The official Qwen2.5-7B-Instruct-GGUF repository publishes its
+		// Q4_K_M quant as two GGUF shards; the pinned registry is one
+		// verified file per preset, so M10 pins the widely used single-file
+		// repack of the same Q4_K_M weights. The checkpoint-continuation
+		// tier is measured against this artifact in docs/M10-7B.md.
+		Name:     "qwen2.5-7b",
+		Repo:     "bartowski/Qwen2.5-7B-Instruct-GGUF",
+		File:     "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+		Revision: "main",
+		Size:     4683074240,
+		SHA256:   "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+		Quant:    "Q4_K_M",
+		Family:   "Qwen2.5",
+		ParamsB:  7,
+		CtxHint:  8192,
+		Comment:  "7B CPU checkpoint-continuation tier target; slow but the minimum local daily brain",
+	},
 }
 
 // Models returns the pinned model registry in deterministic order.
