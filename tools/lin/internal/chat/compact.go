@@ -566,6 +566,12 @@ type summaryOutcome struct {
 	capTokens int
 }
 
+// errSummaryNoText marks a summarization call that settled without any text
+// content (an empty stop, or a tool-call-only finish). The staged path retries
+// such a call once without tool schemas — a text-only auxiliary call cannot use
+// a tool, and a 7B model asked to merge notes sometimes emits a tool call.
+var errSummaryNoText = errors.New("compact: summarization produced no text summary content")
+
 // summarize replays the selected region and asks the routed model for a
 // checkpoint summary framed as the final user message. When the region does not
 // fit the local window in one request, it falls back to bounded staged
@@ -651,7 +657,12 @@ func (deps *compactionDeps) settleSummary(result *gateway.Result) (*summaryOutco
 		}
 	}
 	if len(outcome.blocks) == 0 {
-		return nil, errors.New("compact: summarization produced no text summary content; nothing was written")
+		blockTypes := make([]string, 0, len(result.Blocks))
+		for _, block := range result.Blocks {
+			blockTypes = append(blockTypes, block.Type)
+		}
+		return nil, fmt.Errorf("%w (finish %q, blocks [%s]); nothing was written",
+			errSummaryNoText, result.Finish.Kind, strings.Join(blockTypes, " "))
 	}
 	return outcome, nil
 }

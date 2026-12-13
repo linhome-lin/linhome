@@ -12,6 +12,17 @@ browser render** (the authenticated index is served and the boot payload is pres
 page JavaScript runs) and **before any resume turn** (the read API is passive; no Agent is
 activated, no model is called).
 
+### Supplied real journals (M11)
+
+`-LinJournal` also accepts a real DSH-written session (M11 runs the drill on a staged-compaction
+result copied out of the line's live home). Three supplied-journal paths matter: a subagent child
+(`header.parentSession` set) opens its transcript through the durable parent address
+(`{kind:'subagent', parentSessionId, childSessionId}`), like the control journal; the durable
+permission rows belong to the session (`danger-full-access` is a valid shipped preset), so pass
+`-ExpectedPermission` to pin the observed badge instead of expecting the generated-session default
+`workspace-write`; and the control-journal auto-pick skips a live candidate whose session id equals
+the supplied journal's id, so one session is never copied into the temp home twice.
+
 ## Run
 
 Prerequisites: Go 1.27+ (to build the existing `lin` writer), Node 24+ (`C:\Linhome\runtime\node.exe`),
@@ -41,6 +52,7 @@ mock/server logs) plus `session-list.json`. The run prints `EVIDENCE_FILE=...` l
 | `-ExpectedTitle` | *(prompt-derived)* | projection title to require with `-LinJournal`; empty = presence-only check |
 | `-ExpectedAgentPreset` | `standard` for a generated session | header agentPreset to require |
 | `-ExpectedProvider` / `-ExpectedModel` / `-ExpectedEffort` | `deepseek-official` / `deepseek-flash` / `high` for a generated session | model picker projection to require |
+| `-ExpectedPermission` | *(generated: `workspace-write`; supplied journal: any shipped preset)* | permission-badge projection to require; a supplied real DSH session may legitimately carry `danger-full-access`, so pin it explicitly instead of rewriting the session's durable rows |
 | `-ControlJournal` | *(auto-pick)* | override the native DSH control journal |
 | `-Port` | `0` | `5363` (the live port) is rejected |
 | `-TimeoutSeconds` | `180` | startup URL-line deadline |

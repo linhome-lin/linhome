@@ -452,10 +452,19 @@ func TestStagedCompactionChunksMergesAndWritesTheDSHContract(t *testing.T) {
 		}
 		lastText := lastBlocks[len(lastBlocks)-1].Text
 		if strings.Contains(lastText, "STAGED CONTEXT CHECKPOINT COMPACTION merge") {
-			continue // a merge call, checked below
+			// The reduce phase is a text-only auxiliary call: tool schemas are
+			// deliberately absent (a tool call instead of a summary is the
+			// measured failure mode this prevents).
+			if _, present := request.JSON["tools"]; present {
+				t.Fatalf("merge call %d carries tool schemas", index)
+			}
+			continue
 		}
 		if len(messages) < 3 {
 			t.Fatalf("map request %d has %d messages", index, len(messages))
+		}
+		if _, present := request.JSON["tools"]; !present {
+			t.Fatalf("map call %d lost the conversation tool schemas", index)
 		}
 		if !strings.Contains(lastText, "STAGED CONTEXT CHECKPOINT COMPACTION") {
 			t.Fatalf("map call %d has no staged map instruction: %s", index, lastText)
@@ -791,4 +800,40 @@ func TestStagedUnitsKeepToolPairsInOneUnit(t *testing.T) {
 			t.Fatalf("flatten reordered messages at %d", index)
 		}
 	}
+}
+
+// TestStagedCallRetriesWhenTheModelCallsATool proves the text-only fallback: a
+// staged call that settles with a tool call instead of a summary is retried once
+// without tool schemas, and the run still lands one clean compaction.
+func TestStagedCallRetriesWhenTheModelCallsATool(t *testing.T) {
+	responses := []mockllm.Response{
+		mockllm.ToolCallResponse("", []mockllm.ToolCall{{
+			ID: "call_staged_1", Name: "read", Arguments: `{"file_path":"notes.md"}`,
+		}}, mockllm.Usage{Input: 100, Output: 40}),
+	}
+	responses = append(responses, stagedScriptedResponses(40, 400)...)
+	server := mockllm.NewServer(responses...)
+	defer server.Close()
+	server.SetTokenize(func(content string) int { return len(content) / 4 })
+	home := t.TempDir()
+	workspace := filepath.Join(home, "workspace")
+	sessionPath := writeSyntheticToolSession(t, home, workspace, stagedTestSessionID, syntheticToolTurns(10))
+	compactor := newStagedCompactor(t, home, workspace, stagedTestSessionID, server.URL(), 4096, 256,
+		stagedTokenCounter(t, server), nil)
+	report, err := compactor.Run(context.Background())
+	if closeErr := compactor.Close(); closeErr != nil {
+		t.Fatalf("close compactor: %v", closeErr)
+	}
+	if err != nil {
+		t.Fatalf("staged compaction with a tool-call answer failed: %v", err)
+	}
+	if report.Staged == nil || report.Compaction == nil {
+		t.Fatalf("incomplete report: %+v", report)
+	}
+	// One extra request: the failed tool-call attempt was retried, and only the
+	// retried call is reported.
+	if got, want := server.RequestCount(), len(report.Staged.Calls)+1; got != want {
+		t.Fatalf("staged requests = %d, want %d (one retry)", got, want)
+	}
+	verifyJournalComplete(t, sessionPath)
 }

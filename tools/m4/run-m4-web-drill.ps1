@@ -74,6 +74,12 @@ param(
     [string]$ExpectedProvider = '',
     [string]$ExpectedModel = '',
     [string]$ExpectedEffort = '',
+    # Expected permission-badge preset for a supplied -LinJournal. Omitted means:
+    # pin the drill-generated default (workspace-write) for a fresh lin session,
+    # and accept any shipped preset for a supplied journal (a real DSH session
+    # legitimately ran with danger-full-access; its durable rows must not be
+    # rewritten for the drill).
+    [string]$ExpectedPermission = '',
     # Optional native DSH journal to use as the control instead of auto-picking
     # the smallest complete candidate under the live sessions root.
     [string]$ControlJournal = '',
@@ -598,11 +604,20 @@ try {
             $_.Length -ge 100KB -and $_.Length -le 2MB -and $_.LastWriteTime -lt (Get-Date).AddSeconds(-120)
         } | Sort-Object Length)
         Record "control candidates (complete, quiet, 100KB-2MB): $($candidates.Count)"
+        # A supplied lin journal may be a copy of a live session (the M11 real
+        # run compacts a real DSH session). Auto-picking that same session as the
+        # control would put two copies of one id in the temp home, so skip it:
+        # the control must be a different native session.
+        $excludedControlId = if ($LinJournal) { [string]$linHeader.id } else { '' }
         foreach ($candidate in $candidates) {
             $verify = Invoke-Lin @('journal', 'verify', $candidate.FullName, '--require-complete') 'lin journal verify (control candidate)'
             if ($verify.ExitCode -ne 0) { Record "  skip (incomplete copy): $($candidate.FullName)"; continue }
             $inspect = Invoke-LinInspect $candidate.FullName
             if ([long]$inspect.eventCount -lt 20) { Record "  skip (too short): $($candidate.FullName)"; continue }
+            if ($excludedControlId -and [string]$inspect.header.id -eq $excludedControlId) {
+                Record "  skip (same session id as the supplied lin journal): $($candidate.FullName)"
+                continue
+            }
             $relative = $candidate.FullName.Substring($liveSessions.Length + 1)
             $control = [pscustomobject]@{
                 Source = $candidate.FullName; EventCount = [long]$inspect.eventCount; LastSeq = [long]$inspect.lastSeq
@@ -787,7 +802,20 @@ try {
     } else {
         Record ('model picker lastUsed: ' + ($values.modelSelection.lastUsed | ConvertTo-Json -Compress))
     }
-    Check 'the permission badge projection carries the workspace-write preset' ($values.permissions.currentValue -eq 'workspace-write') "permissions=$($values.permissions.currentValue)"
+    $expectedPermission = if ($ExpectedPermission) {
+        $ExpectedPermission
+    } elseif (-not $LinJournal) {
+        'workspace-write'
+    } else {
+        ''
+    }
+    if ($expectedPermission) {
+        Check "the permission badge projection carries the $expectedPermission preset" ($values.permissions.currentValue -eq $expectedPermission) "permissions=$($values.permissions.currentValue)"
+    } else {
+        Check 'the permission badge projection carries a shipped preset' (
+            @('read-only', 'workspace-write', 'danger-full-access') -contains $values.permissions.currentValue
+        ) "permissions=$($values.permissions.currentValue)"
+    }
     Check 'the projection records the lin workshop working directory' ($values.workingDirectory -eq $linHeader.cwd) "workingDirectory=$($values.workingDirectory)"
 
     $linState = Invoke-Rpc 'lin-state' 'session/state' @{ request = @{ sessionId = $linSessionId } }
@@ -798,7 +826,15 @@ try {
         $state.active -eq $false -and $state.running -eq $false -and $null -eq $state.queue
     ) "active=$($state.active) running=$($state.running) queue=$($state.queue)"
 
-    $linEvents = Invoke-Rpc 'lin-events' 'session/events' @{ request = @{ address = @{ kind = 'session'; sessionId = $linSessionId } } }
+    # A supplied journal may be a subagent child (a real DSH delegation); its
+    # transcript opens only through the durable parent address, exactly like the
+    # control journal below.
+    if ($linHeader.parentSession) {
+        $linAddress = @{ kind = 'subagent'; parentSessionId = $linHeader.parentSession; childSessionId = $linHeader.id; mode = 'unknown' }
+    } else {
+        $linAddress = @{ kind = 'session'; sessionId = $linSessionId }
+    }
+    $linEvents = Invoke-Rpc 'lin-events' 'session/events' @{ request = @{ address = $linAddress } }
     $events = Get-RpcValue $linEvents 'session/events'
     Write-EvidenceFile 'lin-events.json' ($linEvents.result | ConvertTo-Json -Depth 16)
     $records = @($events.records)
@@ -807,8 +843,10 @@ try {
     ) "cursor=$($events.cursor) records=$($records.Count) expected=$linEventCount"
     $eventTypes = @($records | ForEach-Object { $_.event.type })
     if ($LinJournal) {
+        # A real supplied journal may be a subagent child: its creation rows are
+        # subagent/descriptor + the state rows, with no human text before them.
         Check 'the supplied transcript starts at a durable creation state row' (
-            @('model/selection', 'sandbox/mode', 'approval/policy', 'permission/preset') -contains $eventTypes[0]
+            @('model/selection', 'sandbox/mode', 'approval/policy', 'permission/preset', 'subagent/descriptor') -contains $eventTypes[0]
         ) "first=$($eventTypes[0])"
         Check 'the supplied transcript carries at least one human prompt' (
             @($eventTypes | Where-Object { $_ -eq 'user/message' }).Count -ge 1

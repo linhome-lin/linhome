@@ -57,6 +57,9 @@ const (
 	// stagedTruncateMinBytes is the smallest oversized text/argument payload the
 	// shrinking fallback rewrites; below it the payload is cheap enough to send.
 	stagedTruncateMinBytes = 1024
+	// stagedTextOnlyRetryNote is appended to the final instruction of a retried
+	// staged call that answered without text; it restates the text-only contract.
+	stagedTextOnlyRetryNote = "This is a text-only auxiliary call: you cannot call a tool here. Answer with the summary text itself, in plain text."
 )
 
 // stagedMergeInstruction is the reduce-phase directive. It restates the one-shot
@@ -171,7 +174,7 @@ func (deps *compactionDeps) summarizeStaged(ctx context.Context, region []gatewa
 		request := deps.stageMapRequest(index+1, len(chunks), chunk, report.GenerationCap)
 		requestTokens, _ := countRequestTokens(ctx, &request, deps.tokenCounter)
 		deps.emitStaged(StagedEvent{Stage: "map", Index: index + 1, Total: len(chunks), RequestTokens: requestTokens})
-		outcome, call, err := deps.runStagedCall(ctx, request)
+		outcome, call, err := deps.runStagedCallWithFallback(ctx, request)
 		if err != nil {
 			return nil, nil, fmt.Errorf("compact: staged summarization part %d/%d failed: %w; nothing was written", index+1, len(chunks), err)
 		}
@@ -199,7 +202,7 @@ func (deps *compactionDeps) summarizeStaged(ctx context.Context, region []gatewa
 		if request, fits := deps.planStagedMergeRequest(ctx, partials, window, report.GenerationCap); fits {
 			requestTokens, _ := countRequestTokens(ctx, &request, deps.tokenCounter)
 			deps.emitStaged(StagedEvent{Stage: "merge", Index: 1, Total: 1, Round: round, RequestTokens: requestTokens})
-			outcome, call, err := deps.runStagedCall(ctx, request)
+			outcome, call, err := deps.runStagedCallWithFallback(ctx, request)
 			if err != nil {
 				return nil, nil, fmt.Errorf("compact: staged summarization merge failed: %w; nothing was written", err)
 			}
@@ -236,7 +239,7 @@ func (deps *compactionDeps) summarizeStaged(ctx context.Context, region []gatewa
 			request := deps.stageMergeRequest(partials, group, report.GenerationCap)
 			requestTokens, _ := countRequestTokens(ctx, &request, deps.tokenCounter)
 			deps.emitStaged(StagedEvent{Stage: "merge", Index: index + 1, Total: len(groups), Round: round, RequestTokens: requestTokens})
-			outcome, call, err := deps.runStagedCall(ctx, request)
+			outcome, call, err := deps.runStagedCallWithFallback(ctx, request)
 			if err != nil {
 				return nil, nil, fmt.Errorf("compact: staged summarization merge round %d failed: %w; nothing was written", round, err)
 			}
@@ -443,7 +446,13 @@ func (deps *compactionDeps) stageMergeRequest(partials []string, group []int, ge
 		Role:    "user",
 		Content: []gateway.ContentBlock{{Type: "text", Text: stagedMergeInstruction}},
 	}
-	return deps.stageRequest(mergeWireMessages([]gateway.Message{payload, instruction}), generationCap)
+	request := deps.stageRequest(mergeWireMessages([]gateway.Message{payload, instruction}), generationCap)
+	// The reduce phase merges text notes; tool schemas are not usable there and
+	// an ample 7B model will occasionally answer with a tool call instead of the
+	// summary when they are present (measured: the first real staged smoke). The
+	// merge call is therefore text-only (see docs/M11-STAGED-COMPACTION.md §2.4).
+	request.Tools = nil
+	return request
 }
 
 // stageRequest is the shared envelope: the same route, system prompt, and tool
@@ -499,6 +508,35 @@ func (deps *compactionDeps) runStagedCall(ctx context.Context, request gateway.R
 		call.DecodeTokensPerSecond = float64(result.Usage.OutputTokens) / decode.Seconds()
 	}
 	return outcome, call, nil
+}
+
+// runStagedCallWithFallback sends one staged call and retries it once without
+// tool schemas and with a restated text-only contract when the model answered
+// with no text (typically a tool call). The retry is a new request, so the token
+// accounting of the failed first attempt is not folded into usage.
+func (deps *compactionDeps) runStagedCallWithFallback(ctx context.Context, request gateway.Request) (*summaryOutcome, *StagedCall, error) {
+	outcome, call, err := deps.runStagedCall(ctx, request)
+	if err == nil || !errors.Is(err, errSummaryNoText) {
+		return outcome, call, err
+	}
+	retry := request
+	retry.Tools = nil
+	if count := len(retry.Messages); count > 0 {
+		last := retry.Messages[count-1]
+		content := make([]gateway.ContentBlock, 0, len(last.Content)+1)
+		content = append(content, last.Content...)
+		content = append(content, gateway.ContentBlock{Type: "text", Text: stagedTextOnlyRetryNote})
+		last.Content = content
+		messages := make([]gateway.Message, 0, count)
+		messages = append(messages, retry.Messages[:count-1]...)
+		messages = append(messages, last)
+		retry.Messages = messages
+	}
+	retryOutcome, retryCall, retryErr := deps.runStagedCall(ctx, retry)
+	if retryErr == nil {
+		return retryOutcome, retryCall, nil
+	}
+	return nil, nil, fmt.Errorf("%w (text-only retry also failed: %v)", err, retryErr)
 }
 
 // emitStaged forwards one progress event when the caller asked for them.

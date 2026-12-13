@@ -117,7 +117,8 @@ Before every local model call (each turn step **and** the compaction summarizati
 The compaction summarization call is preflighted too. It may trim tool-result bodies (its input is
 the region being summarized) but may not drop history: a region larger than the local window fails
 cleanly before any HTTP send instead of summarizing a silently truncated region. Staged compaction
-for that case is **not** implemented (see §6).
+for that case was not implemented in M9/M10 and is now the M11 fallback: a refusing region is
+summarized in bounded chunks and merged into one checkpoint ([M11-STAGED-COMPACTION.md](M11-STAGED-COMPACTION.md)).
 
 ### 2.3 `model/selection` backfill on resume
 
@@ -359,10 +360,11 @@ Local model calls (from `<cache>\logs\local-turns.jsonl`; `costUsd: 0` on every 
    [M10-7B.md](M10-7B.md): the 7B tier is pinned, fetched, and measured on this CPU box — it
    continues the exact M9 replay prompt with a tool call where the 1.5B echoed; 7B+ is now a
    measurement, and CPU 7B latency is the new honest limit.**
-2. **Compaction of a region larger than the local window is not supported.** The summarization
-   preflight refuses cleanly instead of sending it; a staged/chunked compaction (summarize in
-   window-sized slices) is the next design step if a large session must be compacted by a small
-   local model.
+2. **Compaction of a region larger than the local window was not supported in M9.** The
+   summarization preflight refuses cleanly instead of sending it; staged/chunked compaction
+   (**implemented in M11**, see [M11-STAGED-COMPACTION.md](M11-STAGED-COMPACTION.md)) summarizes
+   window-sized slices and merges them into one checkpoint, so a small local model can now compact
+   a large session.
 3. **The 0.5B tier was not exercised** in this soak; the tier claims are 1.5B claims plus the
    registry/documented matrix.
 4. **`/tokenize` availability is a runtime feature**, not a guarantee: when absent the preflight

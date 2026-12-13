@@ -1,9 +1,10 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
-preflight, and the M10 7B local-tier validation on branch `lin/m10-7b` (tool version `0.8.0`):
+preflight, the M10 7B local-tier validation, and the M11 staged compaction of regions larger than
+the local window on branch `lin/m11-staged` (tool version `0.9.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -670,8 +671,9 @@ summarizer is below the 7B checkpoint-continuation tier, and `--if-over-threshol
 policy) refuses to write a checkpoint with such a model unless `--allow-small-model` is passed —
 the measured 1.5B tier echoes the checkpoint instead of continuing (M8 §5, failure 1); the 7B tier
 continues it (M10 — see below). `lin compact` also preflights its summarization call against the
-local window (tool-result trimming only, no history drop) and fails cleanly before any HTTP send
-when the selected region cannot fit.
+local window (tool-result trimming only, no history drop); since M11 a region that still does not
+fit is summarized in bounded chunks instead of failing (see M11 below), and only a region that
+cannot fit even chunked fails before any HTTP send.
 
 ```powershell
 # local resume that overflows now fails cleanly before the server sees it
@@ -730,6 +732,50 @@ lin local stop --cache-root <cache>
 
 # offline tests for the fetch/registry changes (no network)
 go test ./internal/local -run 'TestPinnedRegistry|TestParseResolveHops|TestDownload'
+```
+
+## M11: staged (chunked) compaction and wider local windows
+
+M10 left one blocker: a compaction region larger than the local model window was refused before any
+send (`... may not drop history; nothing was sent`). M11 makes that case work. When the local
+one-shot summarization preflight refuses, `lin compact` (and the `--compact-auto` turn-boundary
+policy) splits the selected region oldest-to-newest into window-sized chunks that keep every
+tool-call/tool-result pair together, summarizes each chunk into a partial handoff note, then merges
+the notes into the one checkpoint summary (hierarchically when the notes do not share a window).
+The durable log is unchanged: exactly one `compaction/start` .. `compaction/summary` +
+`user/message` replace + `compaction/end` bracket, the same `shadowedRange`/`shadowedSeqs`/
+`shadowedTokenCount`, and the same checkpoint framing. A region that fits still takes exactly one
+model call; a region that cannot fit even chunked fails before any send and writes no row. Progress
+lines (`[staged] map i/N: ...`) go to stderr; the JSON report grows a `staged` object with per-call
+request tokens, wall, TTFT and prefill/decode rates, while the summary row's `usage` is the
+aggregate of every staged call. The reduce phase is text-only — a measured 7B failure mode is
+answering a merge request with a tool call when schemas are present — and a staged call that settles
+without text gets one text-only retry.
+
+The same milestone measures the 7B tier at 16K and 32K `--ctx`: the wide windows run correctly
+(`/props` reports 16384/32768, RSS 7.9→8.8 GiB after load, peaks 9.1 GiB) but near-window CPU calls
+are slow (28K-token prefill 27.2 tok/s, decode 1.69 tok/s at 28K context), so 16K is the practical
+batch window used for the real 90K-session run, where the resumed session was trimmed 90,785 →
+10,965 counted tokens and its 73,069-token region was compacted by 8 map + 1 merge calls in 32.5 min
+into a 726-token checkpoint; the post-compaction turn then called `write` + `read` and replied
+`STAGED_CONTINUE_OK`, and the shipped DSH reader/writer + M4 web drill accepted the journal. No
+default changed. Evidence, window matrix, and the real run:
+[docs/M11-STAGED-COMPACTION.md](../../docs/M11-STAGED-COMPACTION.md).
+
+```powershell
+# staged compaction of a region larger than the running sidecar window (local route only)
+lin compact --home <home> --session-id session-... --provider local `
+  --base-url http://127.0.0.1:<port> --model qwen2.5-7b --effort off `
+  --local-cache-root <cache> --json
+# stderr: [staged] map 1/6: 12000-token request ... ; stdout JSON carries "staged": {...}
+
+# explicit wide window; every command reads the real window back from /props
+lin local start --model qwen2.5-7b --cache-root <cache> --ctx 16384 --threads 8
+lin local start --model qwen2.5-7b --cache-root <cache> --ctx 32768 --threads 8
+
+# offline tests (mock gateway; no model, no provider spend)
+go test ./internal/chat -run 'TestStaged' -v
+go test ./cmd/lin -run 'TestCompactCLI' -v
 ```
 
 ## Local runtime owner (`lin local`)

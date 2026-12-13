@@ -36,6 +36,11 @@ func TestProbePropsReadsTheServerWindow(t *testing.T) {
 		{"top-level n_ctx", `{"n_ctx":4096}`, 4096},
 		{"nested params n_ctx", `{"default_generation_settings":{"params":{"n_ctx":2048}}}`, 2048},
 		{"context_length alias", `{"default_generation_settings":{"context_length":16384}}`, 16384},
+		// M11 measures the 7B tier at 16K and 32K; the probe must report the wide
+		// window the launcher passed, because the local preflight and the staged
+		// compaction chunker both budget against it.
+		{"M11 16K window", `{"default_generation_settings":{"n_ctx":16384},"total_slots":4,"model_alias":"local-model"}`, 16384},
+		{"M11 32K window", `{"default_generation_settings":{"n_ctx":32768},"total_slots":4,"model_alias":"local-model"}`, 32768},
 		{"no window reported", `{"model_alias":"local-model"}`, 0},
 	}
 	for _, testCase := range cases {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -404,6 +405,111 @@ func TestChatAutoCompactCLI(t *testing.T) {
 type userMessageRow struct {
 	Text         string
 	CompactionID string
+}
+
+// TestCompactCLIStagedFallback proves the CLI wiring of the M11 staged path on a
+// real loopback mock: the region does not fit the requested window, the summary
+// is produced by chunked map/merge calls, progress lines are written to stderr,
+// the JSON report carries the staged object, and the durable sequence is the
+// normal four-row DSH bracket.
+func TestCompactCLIStagedFallback(t *testing.T) {
+	responses := make([]mockllm.Response, 0, 40)
+	for index := 0; index < 40; index++ {
+		responses = append(responses, mockllm.TextResponse(
+			fmt.Sprintf("STAGED-PARTIAL-%d: earlier requests recorded; next: continue the task.", index+1),
+			mockllm.Usage{Input: 100, Output: 20},
+		))
+	}
+	server := mockllm.NewServer(responses...)
+	defer server.Close()
+	server.SetTokenize(func(content string) int { return len(content) / 4 })
+	home := t.TempDir()
+	sessionID := "session-m11-cli-staged"
+	for turn := 1; turn <= 6; turn++ {
+		if code, _, stderr := chatTurn(t, home, server.URL(), sessionID, compactCLILongPrompt(turn)); code != exitOK {
+			t.Fatalf("seed turn %d failed: %s", turn, stderr)
+		}
+	}
+	seedRequests := server.RequestCount()
+	sessionPath, err := journal.FindSessionLog(home, sessionID)
+	if err != nil {
+		t.Fatalf("find session log: %v", err)
+	}
+	_, before := mustLoadJournal(t, sessionPath)
+
+	code, stdout, stderr := runCLI(t,
+		"compact",
+		"--home", home,
+		"--session-id", sessionID,
+		"--provider", "local",
+		"--base-url", server.URL(),
+		"--model", "qwen2.5-7b",
+		"--context-window", "4096",
+		"--summary-max-tokens", "256",
+		"--headroom-tokens", "64",
+		"--json",
+	)
+	if code != exitOK {
+		t.Fatalf("staged compact failed: code=%d stderr=%s stdout=%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stderr, "[staged] map 1/") {
+		t.Fatalf("no staged map progress on stderr:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "[staged] merge 1/") {
+		t.Fatalf("no staged merge progress on stderr:\n%s", stderr)
+	}
+	var report struct {
+		Staged *struct {
+			MapCalls      int `json:"mapCalls"`
+			MergeCalls    int `json:"mergeCalls"`
+			Window        int `json:"window"`
+			GenerationCap int `json:"generationCap"`
+			Calls         []struct {
+				Stage string `json:"stage"`
+			} `json:"calls"`
+		} `json:"staged"`
+		Compaction *struct {
+			CompactionID string `json:"compactionId"`
+		} `json:"compaction"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &report); err != nil {
+		t.Fatalf("compact --json stdout is not one JSON report: %v\n%s", err, stdout)
+	}
+	if report.Staged == nil || report.Compaction == nil {
+		t.Fatalf("JSON report lacks staged/compaction: %s", stdout)
+	}
+	if report.Staged.MapCalls < 2 || report.Staged.MergeCalls < 1 {
+		t.Fatalf("staged calls = %d map / %d merge", report.Staged.MapCalls, report.Staged.MergeCalls)
+	}
+	if report.Staged.Window != 4096 || report.Staged.GenerationCap != 256 {
+		t.Fatalf("window/cap = %d/%d", report.Staged.Window, report.Staged.GenerationCap)
+	}
+	if got, want := server.RequestCount()-seedRequests, len(report.Staged.Calls); got != want {
+		t.Fatalf("staged model calls = %d, report says %d", got, want)
+	}
+	for index, call := range report.Staged.Calls {
+		if call.Stage != "map" && call.Stage != "merge" {
+			t.Fatalf("call %d has stage %q", index, call.Stage)
+		}
+	}
+	if _, after := mustLoadJournal(t, sessionPath); len(after) != len(before)+4 {
+		t.Fatalf("journal rows = %d, want %d", len(after), len(before)+4)
+	}
+	for _, eventType := range []string{"compaction/start", "compaction/summary", "compaction/end"} {
+		if got := countType(mustEvents(t, sessionPath), eventType); got != 1 {
+			t.Fatalf("%s rows = %d, want 1", eventType, got)
+		}
+	}
+}
+
+// mustEvents loads a journal's rows only.
+func mustEvents(t *testing.T, path string) []journal.RawEvent {
+	t.Helper()
+	_, events, err := journal.LoadFile(path)
+	if err != nil {
+		t.Fatalf("load journal: %v", err)
+	}
+	return events
 }
 
 // mustLoadJournal loads a journal and returns its decoded facts and rows.

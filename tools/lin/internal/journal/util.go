@@ -28,7 +28,10 @@ import (
 // /tokenize counting, ordered trimming, clean CONTEXT_PREFLIGHT failures), the
 // model/selection backfill on resume, and the checkpoint-continuation framing
 // and small-model tier warnings (see docs/M9-PREFLIGHT.md).
-const Version = "0.8.0"
+// 0.9.0 (M11) added staged (chunked map-reduce) compaction for regions larger
+// than the local model window; the durable compaction rows are unchanged (see
+// docs/M11-STAGED-COMPACTION.md).
+const Version = "0.9.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

@@ -57,6 +57,14 @@ func TestCompactConfigFlags(t *testing.T) {
 	if got := resolveLocalHeadroom(65536, 0, false); got != 65536 {
 		t.Fatalf("unknown-window headroom = %d, want the shipped default", got)
 	}
+	// The M11 wide windows keep the same quarter-window rule, so the pressure
+	// threshold and the staged chunker both scale with the real /props window.
+	if got := resolveLocalHeadroom(65536, 16384, false); got != 4096 {
+		t.Fatalf("16K-window headroom = %d, want 4096", got)
+	}
+	if got := resolveLocalHeadroom(65536, 32768, false); got != 8192 {
+		t.Fatalf("32K-window headroom = %d, want 8192", got)
+	}
 }
 
 func parseChatEvents(t *testing.T, stdout string) []map[string]any {
