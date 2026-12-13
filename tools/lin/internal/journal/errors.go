@@ -31,6 +31,12 @@ func refusef(format string, args ...any) error {
 	return &RefusalError{msg: fmt.Sprintf(format, args...)}
 }
 
+// Refusalf builds a safety refusal error (CLI exit code 4). Callers outside
+// this package use it for the same live-home fences the journal tooling applies.
+func Refusalf(format string, args ...any) error {
+	return refusef(format, args...)
+}
+
 // IsUsage reports whether err is a usage / invalid-input error.
 func IsUsage(err error) bool {
 	_, ok := err.(*UsageError)

@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the tool version recorded in archives and printed by the CLI.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

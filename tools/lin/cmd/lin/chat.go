@@ -1,0 +1,284 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+
+	"github.com/linhome/lin/internal/chat"
+	"github.com/linhome/lin/internal/gateway"
+	"github.com/linhome/lin/internal/journal"
+)
+
+const chatUsage = `lin chat — M1 workshop chat (isolated home, v4 journal, DeepSeek Messages wire)
+
+usage:
+  lin chat [options] [task words...]
+
+The task is the positional words joined by spaces, or stdin when no words are
+given. Without --headless it runs a line-oriented REPL: each non-empty stdin
+line is one user turn, and /exit or EOF ends the session.
+
+options:
+  --home <dir>          isolated workshop home (default: $LIN_HOME, else <cwd>/.lin-home)
+  --workspace <dir>     tool workspace inside the home (default: <home>/workspace)
+  --model <id>          model id (default: deepseek-flash)
+  --session-id <id>     resume that session when stored, otherwise create it
+                        (default: a fresh session-<uuid>)
+  --headless            run one task and exit; exit 0 only when the turn completed
+  --json                newline-delimited JSON projection on stdout (implies --headless)
+  --max-turns <n>       safety bound on agent loop iterations per turn (default: 16)
+  --max-tokens <n>      per-response output token cap (default: 8192)
+  --effort <level>      reasoning effort: off, low, high, or max (default: high)
+  --base-url <url>      Messages API root (default: $DEEPSEEK_BASE_URL, else
+                        https://api.deepseek.com/anthropic)
+  --cache-control       send explicit prompt-cache breakpoints (off by default;
+                        the endpoint caches the stable prefix server-side)
+
+The API key is read from the DEEPSEEK_API_KEY environment variable only; it is
+never written to the journal, the workspace, tool subprocesses, or logs.
+
+home safety: the workshop home must not overlap the live DSH home (DSH_HOME) or
+this line's live home (C:\Linhome\home). Tools are confined to the workspace and
+shell commands run non-interactively under a read-oriented approval allowlist.
+
+exit codes: 0 ok; 1 runtime or model/turn failure; 2 usage/configuration;
+            3 verification/data failure; 4 safety refusal
+`
+
+func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprint(stdout, chatUsage)
+		return exitOK
+	}
+	jsonRequested := hasChatFlag(args, "json")
+	flags, err := parseFlags(args, map[string]flagSpec{
+		"home":          {kind: flagValue},
+		"workspace":     {kind: flagValue},
+		"model":         {kind: flagValue},
+		"session-id":    {kind: flagValue},
+		"headless":      {kind: flagBool},
+		"json":          {kind: flagBool},
+		"max-turns":     {kind: flagValue},
+		"max-tokens":    {kind: flagValue},
+		"effort":        {kind: flagValue},
+		"base-url":      {kind: flagValue},
+		"cache-control": {kind: flagBool},
+	})
+	if err != nil {
+		return chatUsageFailure(stdout, stderr, jsonRequested, err)
+	}
+	jsonMode := flags.bools["json"]
+	headless := flags.bools["headless"] || jsonMode
+	fail := func(code int, message string) int {
+		fmt.Fprintf(stderr, "lin chat: %s\n", message)
+		if jsonMode {
+			writeStreamError(stdout, message)
+		}
+		return code
+	}
+
+	home := strings.TrimSpace(flags.values["home"])
+	if home == "" {
+		home = strings.TrimSpace(os.Getenv("LIN_HOME"))
+	}
+	if home == "" {
+		workingDirectory, err := os.Getwd()
+		if err != nil {
+			return fail(exitRuntime, fmt.Sprintf("resolve current directory: %v", err))
+		}
+		home = filepath.Join(workingDirectory, ".lin-home")
+	}
+	apiKey := os.Getenv("DEEPSEEK_API_KEY")
+	if strings.TrimSpace(apiKey) == "" {
+		return fail(exitUsage, "DEEPSEEK_API_KEY is not set; the workshop gateway only reads the key from that environment variable")
+	}
+	effort := flags.values["effort"]
+	if effort == "" {
+		effort = chat.DefaultEffort
+	}
+	switch effort {
+	case gateway.EffortOff, gateway.EffortLow, gateway.EffortHigh, gateway.EffortMax:
+	default:
+		return fail(exitUsage, fmt.Sprintf("--effort must be off, low, high, or max (got %q)", effort))
+	}
+	maxTurns := int64(chat.DefaultMaxSteps)
+	if value, present := flags.values["max-turns"]; present {
+		maxTurns, err = parsePositiveInteger("--max-turns", value)
+		if err != nil {
+			return fail(exitUsage, err.Error())
+		}
+	}
+	maxTokens := int64(chat.DefaultMaxTokens)
+	if value, present := flags.values["max-tokens"]; present {
+		maxTokens, err = parsePositiveInteger("--max-tokens", value)
+		if err != nil {
+			return fail(exitUsage, err.Error())
+		}
+	}
+
+	config := chat.Config{
+		Home:         home,
+		Workspace:    flags.values["workspace"],
+		Model:        flags.values["model"],
+		BaseURL:      flags.values["base-url"],
+		APIKey:       apiKey,
+		Effort:       effort,
+		MaxTokens:    int(maxTokens),
+		MaxSteps:     int(maxTurns),
+		SessionID:    flags.values["session-id"],
+		CacheControl: flags.bools["cache-control"],
+	}
+	if jsonMode {
+		config.Sink = chat.NewJSONSink(stdout)
+	} else {
+		config.Sink = &chat.PlainSink{Out: stdout, Err: stderr, Verbose: !headless}
+		config.Out = stdout
+		config.ErrOut = stderr
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	runner, err := chat.New(config)
+	if err != nil {
+		if journal.IsRefusal(err) {
+			return fail(exitRefusal, err.Error())
+		}
+		if errors.Is(err, journal.ErrSessionOwned) {
+			return fail(exitRuntime, fmt.Sprintf("session is already owned by another writer: %v", err))
+		}
+		return fail(exitRuntime, err.Error())
+	}
+	defer func() {
+		if closeErr := runner.Close(); closeErr != nil {
+			fmt.Fprintf(stderr, "lin chat: close session: %v\n", closeErr)
+		}
+	}()
+
+	if headless {
+		task, err := readChatTask(stdin, flags.positional)
+		if err != nil {
+			return fail(exitUsage, err.Error())
+		}
+		outcome := runner.RunTurn(ctx, task)
+		return chatOutcomeExit(ctx, outcome, stderr)
+	}
+
+	// Non-headless with an inline task: run that one turn verbosely and exit.
+	if len(flags.positional) > 0 {
+		task, err := readChatTask(stdin, flags.positional)
+		if err != nil {
+			return fail(exitUsage, err.Error())
+		}
+		outcome := runner.RunTurn(ctx, task)
+		return chatOutcomeExit(ctx, outcome, stderr)
+	}
+
+	scanner := bufio.NewScanner(stdin)
+	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	for {
+		fmt.Fprint(stderr, "lin> ")
+		if !scanner.Scan() {
+			break
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		if line == "/exit" || line == "/quit" {
+			return exitOK
+		}
+		outcome := runner.RunTurn(ctx, line)
+		if outcome.Err != nil {
+			fmt.Fprintf(stderr, "lin: %v\n", outcome.Err)
+			if ctx.Err() != nil {
+				return exitRuntime
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintf(stderr, "lin chat: read stdin: %v\n", err)
+		return exitRuntime
+	}
+	return exitOK
+}
+
+// readChatTask returns the positional task or reads it from stdin.
+func readChatTask(stdin io.Reader, positional []string) (string, error) {
+	if len(positional) > 0 {
+		task := strings.Join(positional, " ")
+		if strings.TrimSpace(task) == "" {
+			return "", errors.New("the task must not be blank")
+		}
+		return task, nil
+	}
+	contents, err := io.ReadAll(io.LimitReader(stdin, 4<<20))
+	if err != nil {
+		return "", fmt.Errorf("read task from stdin: %v", err)
+	}
+	task := strings.TrimSpace(string(contents))
+	if task == "" {
+		return "", errors.New("no task given: pass words after the flags or pipe the task on stdin")
+	}
+	return task, nil
+}
+
+// chatOutcomeExit maps a finished turn to the process exit contract: zero only
+// when the durable turn completed.
+func chatOutcomeExit(ctx context.Context, outcome chat.Outcome, stderr io.Writer) int {
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "lin chat: interrupted")
+		return exitRuntime
+	}
+	if outcome.Err != nil {
+		fmt.Fprintf(stderr, "lin chat: %v\n", outcome.Err)
+		return exitRuntime
+	}
+	if !outcome.Completed {
+		reason := "unknown"
+		if kind, ok := outcome.Reason["kind"].(string); ok {
+			reason = kind
+		}
+		fmt.Fprintf(stderr, "lin chat: turn ended without completing (%s)\n", reason)
+		return exitRuntime
+	}
+	return exitOK
+}
+
+// writeStreamError writes the --json out-of-turn error event.
+func writeStreamError(stdout io.Writer, message string) {
+	encoder := json.NewEncoder(stdout)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(map[string]any{"type": "error", "message": message})
+}
+
+// chatUsageFailure reports a flag-parsing failure, mirroring the JSON error
+// event contract when --json was requested.
+func chatUsageFailure(stdout, stderr io.Writer, jsonMode bool, err error) int {
+	fmt.Fprintf(stderr, "lin chat: %v\n\n%s", err, chatUsage)
+	if jsonMode {
+		writeStreamError(stdout, err.Error())
+	}
+	return exitUsage
+}
+
+// hasChatFlag reports whether --name appears before an explicit "--" in args.
+// It lets a flag-parsing failure still honor the JSON error-event contract.
+func hasChatFlag(args []string, name string) bool {
+	for _, argument := range args {
+		if argument == "--" {
+			return false
+		}
+		if argument == "--"+name || strings.HasPrefix(argument, "--"+name+"=") {
+			return true
+		}
+	}
+	return false
+}

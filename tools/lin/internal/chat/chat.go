@@ -1,0 +1,762 @@
+// Package chat is the M1 agent runner: one isolated workshop home, one v4
+// journal writer, the DeepSeek Messages gateway, six native tools, a minimal
+// context assembler, and the headless JSON projection. It never touches the
+// live harness home and never uses the network except through the configured
+// gateway.
+package chat
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/linhome/lin/internal/gateway"
+	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/tools"
+)
+
+// Defaults for the workshop chat.
+const (
+	DefaultModel         = "deepseek-flash"
+	DefaultBaseURL       = "https://api.deepseek.com/anthropic"
+	DefaultEffort        = "high"
+	DefaultMaxTokens     = 8192
+	DefaultMaxSteps      = 16
+	defaultContextWindow = 1048576
+)
+
+// Config is one workshop chat run.
+type Config struct {
+	// Home is the isolated workshop home. It must not be a live DSH home.
+	Home string
+	// Workspace is the only filesystem the tools may touch; it defaults to
+	// <Home>/workspace and must stay inside Home.
+	Workspace string
+	// Model is the provider model id.
+	Model string
+	// BaseURL is the Messages root; flag/env supply it for tests.
+	BaseURL string
+	// APIKey is read by the CLI from DEEPSEEK_API_KEY only.
+	APIKey string
+	// AuthHeader is "authorization" (Bearer) or "x-api-key".
+	AuthHeader string
+	// Effort is off|low|high|max.
+	Effort string
+	// MaxTokens bounds one model response.
+	MaxTokens int
+	// MaxSteps bounds the agent loop iterations (model calls) in one turn.
+	MaxSteps int
+	// SessionID resumes an existing session or names a new one; empty
+	// generates session-<uuid>.
+	SessionID string
+	// Sink receives committed run events. Nil selects a plain sink.
+	Sink Sink
+	// CacheControl asks the gateway for explicit client-side prompt-cache
+	// breakpoints (off by default; the endpoint caches the prefix server-side).
+	CacheControl bool
+	// Out and ErrOut are used by the default plain sink and diagnostics.
+	Out    io.Writer
+	ErrOut io.Writer
+}
+
+// Outcome is one completed or failed turn.
+type Outcome struct {
+	SessionID string
+	Text      string
+	Reason    map[string]any
+	Completed bool
+	Err       error
+}
+
+// Runner owns the session writer, gateway client, and tool registry of one
+// workshop chat.
+type Runner struct {
+	config       Config
+	writer       *journal.Writer
+	client       *gateway.Client
+	tools        *tools.Registry
+	sink         Sink
+	systemPrompt string
+	state        *sessionState
+	closed       bool
+}
+
+// New opens or creates the workshop session and prepares the runner. It
+// repairs an interrupted turn (append synthetic closers) before returning.
+func New(config Config) (*Runner, error) {
+	normalized, err := normalizeConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	sink := normalized.Sink
+	if sink == nil {
+		errorOut := normalized.ErrOut
+		if errorOut == nil {
+			errorOut = os.Stderr
+		}
+		output := normalized.Out
+		if output == nil {
+			output = os.Stdout
+		}
+		sink = &PlainSink{Out: output, Err: errorOut}
+	}
+	if err := validateWorkshopHome(normalized.Home); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(normalized.Home, 0o700); err != nil {
+		return nil, fmt.Errorf("create workshop home: %w", err)
+	}
+	if err := os.MkdirAll(normalized.Workspace, 0o755); err != nil {
+		return nil, fmt.Errorf("create workshop workspace: %w", err)
+	}
+	registry, err := tools.NewRegistry(normalized.Workspace, tools.DefaultPolicy())
+	if err != nil {
+		return nil, err
+	}
+	client, err := gateway.New(gateway.Config{
+		BaseURL:    normalized.BaseURL,
+		APIKey:     normalized.APIKey,
+		AuthHeader: normalized.AuthHeader,
+	})
+	if err != nil {
+		return nil, err
+	}
+	writer, err := openOrCreateSession(normalized)
+	if err != nil {
+		return nil, err
+	}
+	state, err := replayEvents(writer.Events())
+	if err != nil {
+		writer.Close()
+		return nil, err
+	}
+	runner := &Runner{
+		config:       normalized,
+		writer:       writer,
+		client:       client,
+		tools:        registry,
+		sink:         sink,
+		systemPrompt: buildSystemPrompt(normalized.Home, registry.Workspace(), normalized.Model),
+		state:        state,
+	}
+	if err := runner.healInterruptedTurn(); err != nil {
+		writer.Close()
+		return nil, err
+	}
+	sink.Session(writer.SessionID(), normalized.Workspace)
+	return runner, nil
+}
+
+func normalizeConfig(config Config) (Config, error) {
+	if strings.TrimSpace(config.Home) == "" {
+		return Config{}, errors.New("chat: --home is required")
+	}
+	home, err := filepath.Abs(config.Home)
+	if err != nil {
+		return Config{}, fmt.Errorf("chat: resolve home: %w", err)
+	}
+	config.Home = filepath.Clean(home)
+	if strings.TrimSpace(config.Workspace) == "" {
+		config.Workspace = filepath.Join(config.Home, "workspace")
+	}
+	workspace, err := filepath.Abs(config.Workspace)
+	if err != nil {
+		return Config{}, fmt.Errorf("chat: resolve workspace: %w", err)
+	}
+	config.Workspace = filepath.Clean(workspace)
+	if !journal.IsPathWithin(config.Workspace, config.Home) {
+		return Config{}, fmt.Errorf("chat: workspace %s must stay inside the workshop home %s", config.Workspace, config.Home)
+	}
+	if config.Model == "" {
+		config.Model = DefaultModel
+	}
+	if config.BaseURL == "" {
+		config.BaseURL = os.Getenv("DEEPSEEK_BASE_URL")
+	}
+	if config.BaseURL == "" {
+		config.BaseURL = DefaultBaseURL
+	}
+	if config.Effort == "" {
+		config.Effort = DefaultEffort
+	}
+	switch config.Effort {
+	case gateway.EffortOff, gateway.EffortLow, gateway.EffortHigh, gateway.EffortMax:
+	default:
+		return Config{}, fmt.Errorf("chat: --effort must be off, low, high, or max (got %q)", config.Effort)
+	}
+	if config.MaxTokens <= 0 {
+		config.MaxTokens = DefaultMaxTokens
+	}
+	if config.MaxSteps <= 0 {
+		config.MaxSteps = DefaultMaxSteps
+	}
+	return config, nil
+}
+
+// validateWorkshopHome refuses every live-home path: the workshop must never be
+// the second writer of the line's real sessions.
+func validateWorkshopHome(home string) error {
+	if journal.IsLiveJournalPath(home) || journal.IsLiveJournalPath(filepath.Join(home, "sessions")) {
+		return journal.Refusalf("refusing live DSH sessions root as a workshop home: %s", home)
+	}
+	var liveHomes []string
+	if dshHome := strings.TrimSpace(os.Getenv("DSH_HOME")); dshHome != "" {
+		liveHomes = append(liveHomes, filepath.Clean(dshHome))
+	}
+	// This host's documented live home; the rule is a literal safety fence, not
+	// a general configuration, and DSH_HOME covers portable installs.
+	liveHomes = append(liveHomes, `C:\Linhome\home`, `C:\Linhome`)
+	for _, live := range liveHomes {
+		if journal.IsPathWithin(home, live) || journal.IsPathWithin(live, home) {
+			return journal.Refusalf("refusing workshop home %s: it overlaps the live home %s; choose an isolated directory", home, live)
+		}
+	}
+	return nil
+}
+
+func openOrCreateSession(config Config) (*journal.Writer, error) {
+	sessionID := config.SessionID
+	if sessionID == "" {
+		generated, err := newSessionID()
+		if err != nil {
+			return nil, err
+		}
+		writer, err := journal.CreateSession(config.Home, journal.SessionHeader{
+			Type: "session",
+			ID:   generated,
+			Cwd:  config.Workspace,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return writer, nil
+	}
+	writer, err := journal.OpenSession(config.Home, sessionID)
+	if err == nil {
+		return writer, nil
+	}
+	if !errors.Is(err, journal.ErrSessionNotFound) {
+		return nil, err
+	}
+	return journal.CreateSession(config.Home, journal.SessionHeader{
+		Type: "session",
+		ID:   sessionID,
+		Cwd:  config.Workspace,
+	})
+}
+
+// newSessionID returns a session-<uuidv4> identity, matching the app's headless
+// default shape.
+func newSessionID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate session id: %w", err)
+	}
+	raw[6] = (raw[6] & 0x0f) | 0x40
+	raw[8] = (raw[8] & 0x3f) | 0x80
+	text := hex.EncodeToString(raw[:])
+	return fmt.Sprintf("session-%s-%s-%s-%s-%s", text[0:8], text[8:12], text[12:16], text[16:20], text[20:32]), nil
+}
+
+// SessionID returns the durable session identity.
+func (runner *Runner) SessionID() string { return runner.writer.SessionID() }
+
+// SessionPath returns the journal artifact path.
+func (runner *Runner) SessionPath() string { return runner.writer.Path() }
+
+// Workspace returns the tool workspace.
+func (runner *Runner) Workspace() string { return runner.tools.Workspace() }
+
+// NextTurn returns the next turn number.
+func (runner *Runner) NextTurn() int {
+	if runner.state == nil {
+		return 1
+	}
+	return runner.state.nextTurn
+}
+
+// Close releases the session write lease.
+func (runner *Runner) Close() error {
+	if runner.closed {
+		return nil
+	}
+	runner.closed = true
+	return runner.writer.Close()
+}
+
+// healInterruptedTurn appends the synthetic closers for a turn that never
+// ended, the same repair rule the app applies on resume. The prior events stay
+// intact; only a synthetic step/end and turn/end with reason interrupted are
+// appended.
+func (runner *Runner) healInterruptedTurn() error {
+	if !runner.state.openTurn {
+		return nil
+	}
+	if runner.state.openStep > 0 {
+		if _, err := runner.append(journal.Event{
+			Type: "step/end",
+			Data: stepData{Turn: runner.state.lastTurn, Step: runner.state.openStep},
+		}); err != nil {
+			return err
+		}
+	}
+	if _, err := runner.append(journal.Event{
+		Type: "turn/end",
+		Data: turnEndData{Turn: runner.state.lastTurn, Reason: map[string]any{"kind": "interrupted"}},
+	}); err != nil {
+		return err
+	}
+	runner.state.openTurn = false
+	runner.state.openStep = 0
+	return nil
+}
+
+// append writes one journal batch and returns the assigned seqs.
+func (runner *Runner) append(events ...journal.Event) ([]int64, error) {
+	seqs, err := runner.writer.Append(events...)
+	if err != nil {
+		return nil, fmt.Errorf("journal append: %w", err)
+	}
+	return seqs, nil
+}
+
+// RunTurn runs one user turn: the agent loop until the model stops asking for
+// tools, a terminal failure, or the step bound. Every durable event is written
+// before the corresponding projection event.
+func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
+	if runner.closed {
+		return Outcome{SessionID: runner.SessionID(), Err: errors.New("runner is closed")}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	text := strings.TrimSpace(userText)
+	if text == "" {
+		return Outcome{SessionID: runner.SessionID(), Err: errors.New("empty task")}
+	}
+	turn := runner.state.nextTurn
+	runner.state.nextTurn++
+	if _, err := runner.append(journal.Event{Type: "turn/start", Data: turnStartData{Turn: turn}}); err != nil {
+		return runner.journalFailure(err)
+	}
+	runner.state.lastTurn = turn
+	runner.state.openTurn = true
+	runner.sink.TurnStart(turn)
+
+	step := 0
+	for {
+		step++
+		if step > runner.config.MaxSteps {
+			return runner.failTurn(turn, runner.maxTurnsError())
+		}
+		if _, err := runner.append(journal.Event{Type: "step/start", Data: stepData{Turn: turn, Step: step}}); err != nil {
+			return runner.journalFailure(err)
+		}
+		runner.state.openStep = step
+		runner.sink.StepStart(turn, step)
+		if err := runner.appendTurnInput(turn, step, text); err != nil {
+			return runner.journalFailure(err)
+		}
+		if _, err := runner.append(journal.Event{Type: "request/header", Data: runner.headerData(turn, step)}); err != nil {
+			return runner.journalFailure(err)
+		}
+		if _, err := runner.append(journal.Event{
+			Type: "request/context",
+			Data: requestContextData{Provider: "deepseek", Model: runner.config.Model},
+		}); err != nil {
+			return runner.journalFailure(err)
+		}
+		streamed, err := runner.callModel(ctx)
+		if err != nil {
+			if _, closeErr := runner.append(journal.Event{Type: "step/end", Data: stepData{Turn: turn, Step: step}}); closeErr != nil {
+				return runner.journalFailure(closeErr)
+			}
+			runner.state.openStep = 0
+			runner.sink.StepEnd(turn, step, nil)
+			return runner.failTurn(turn, err)
+		}
+		if _, err := runner.append(journal.Event{
+			Type:      "assistant/message",
+			Data:      runner.assistantMessageData(turn, step, streamed),
+			SurfaceOp: "append",
+		}); err != nil {
+			return runner.journalFailure(err)
+		}
+		runner.state.messages = append(runner.state.messages, gateway.Message{Role: "assistant", Content: streamed.result.Blocks})
+		runner.emitAssistant(streamed.result.Blocks)
+
+		if streamed.result.Finish.Kind == "tool-calls" {
+			calls := toolCallsOf(streamed.result.Blocks)
+			if len(calls) == 0 {
+				if _, closeErr := runner.append(journal.Event{Type: "step/end", Data: stepData{Turn: turn, Step: step}}); closeErr != nil {
+					return runner.journalFailure(closeErr)
+				}
+				runner.state.openStep = 0
+				runner.sink.StepEnd(turn, step, &streamed.result.Usage)
+				return runner.failTurn(turn, errors.New("model stopped for tool calls but requested none"))
+			}
+			if err := runner.executeTools(ctx, turn, step, calls); err != nil {
+				return runner.journalFailure(err)
+			}
+			if _, err := runner.append(journal.Event{Type: "step/end", Data: stepData{Turn: turn, Step: step}}); err != nil {
+				return runner.journalFailure(err)
+			}
+			runner.state.openStep = 0
+			runner.sink.StepEnd(turn, step, &streamed.result.Usage)
+			if ctx.Err() != nil {
+				return runner.failTurn(turn, &gateway.Error{Code: gateway.CodeAborted, Message: "request cancelled by the caller", Cause: ctx.Err()})
+			}
+			if step >= runner.config.MaxSteps {
+				return runner.failTurn(turn, runner.maxTurnsError())
+			}
+			continue
+		}
+
+		if _, err := runner.append(journal.Event{Type: "step/end", Data: stepData{Turn: turn, Step: step}}); err != nil {
+			return runner.journalFailure(err)
+		}
+		runner.state.openStep = 0
+		runner.sink.StepEnd(turn, step, &streamed.result.Usage)
+		reason := completedReason(streamed.result.Finish)
+		if _, err := runner.append(journal.Event{Type: "turn/end", Data: turnEndData{Turn: turn, Reason: reason}}); err != nil {
+			return runner.journalFailure(err)
+		}
+		runner.state.openTurn = false
+		runner.sink.TurnEnd(turn, reason)
+		finalText := textOf(streamed.result.Blocks)
+		runner.sink.Final(runner.SessionID(), reason, finalText)
+		return Outcome{
+			SessionID: runner.SessionID(),
+			Text:      finalText,
+			Reason:    reason,
+			Completed: reason["kind"] == "completed",
+		}
+	}
+}
+
+// appendTurnInput writes the once-per-session system prompt and the turn's user
+// message at the head of the first step.
+func (runner *Runner) appendTurnInput(turn, step int, userText string) error {
+	if !runner.state.systemSent {
+		systemID := modelMessageID(runner.SessionID(), runner.writer.NextSeq())
+		if _, err := runner.append(journal.Event{
+			Type: "system/message",
+			Data: systemEventData{
+				Turn: turn,
+				Step: step,
+				Message: systemMessage{
+					Role:    "system",
+					Content: []messageContentBlock{{Type: "text", Text: runner.systemPrompt}},
+					Source: systemMessageSource{
+						Kind: "system-prompt",
+						Sections: []map[string]any{{
+							"name":         "lin:workshop-system",
+							"order":        0,
+							"state":        "active",
+							"contentIndex": 0,
+						}},
+					},
+					ID: systemID,
+				},
+			},
+			SurfaceOp: "append",
+		}); err != nil {
+			return err
+		}
+		runner.state.systemSent = true
+	}
+	if step != 1 {
+		return nil
+	}
+	messageID := modelMessageID(runner.SessionID(), runner.writer.NextSeq())
+	if _, err := runner.append(journal.Event{
+		Type: "user/message",
+		Data: userEventData{
+			Role:    "user",
+			Content: []messageContentBlock{{Type: "text", Text: userText}},
+			Source:  messageSource{Kind: "user"},
+			ID:      messageID,
+		},
+		SurfaceOp: "append",
+	}); err != nil {
+		return err
+	}
+	runner.state.messages = append(runner.state.messages, gateway.Message{
+		Role:    "user",
+		Content: []gateway.ContentBlock{{Type: "text", Text: userText}},
+	})
+	return nil
+}
+
+// streamed is one settled model call.
+type streamedCall struct {
+	result *gateway.Result
+	chunks []gateway.StreamChunk
+	times  []int64
+}
+
+// callModel posts one request and records its neutral stream for the durable
+// compact stream record.
+func (runner *Runner) callModel(ctx context.Context) (*streamedCall, error) {
+	request := gateway.Request{
+		Model:        runner.config.Model,
+		System:       runner.systemPrompt,
+		Messages:     mergeWireMessages(runner.state.messages),
+		Tools:        runner.toolSchemas(),
+		MaxTokens:    runner.config.MaxTokens,
+		Effort:       runner.config.Effort,
+		CacheControl: runner.config.CacheControl,
+	}
+	started := time.Now()
+	call := &streamedCall{}
+	result, err := runner.client.Stream(ctx, request, func(chunk gateway.StreamChunk) error {
+		call.chunks = append(call.chunks, chunk)
+		call.times = append(call.times, relativeMillis(started))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	call.result = result
+	return call, nil
+}
+
+// assistantMessageData builds the durable assistant/message payload, including
+// usage, the compact raw stream, and the replay envelope for signatures.
+func (runner *Runner) assistantMessageData(turn, step int, call *streamedCall) assistantEventData {
+	return assistantEventData{
+		Turn: turn,
+		Step: step,
+		Message: journalAssistantMessage{
+			Role:    "assistant",
+			Content: assistantContent(call.result.Blocks),
+			Source: messageSource{
+				Kind:        "model",
+				Provider:    "deepseek",
+				Model:       runner.config.Model,
+				ReplayState: call.result.ReplayState,
+			},
+			ID: modelMessageID(runner.SessionID(), runner.writer.NextSeq()),
+		},
+		Usage:  &call.result.Usage,
+		Stream: buildStreamRecords(call.chunks, call.times),
+	}
+}
+
+// executeTools runs every requested tool call in order and appends its durable
+// call/result pair. A tool error is a successful call with a model-facing error
+// result, exactly like the app's tool pipeline.
+func (runner *Runner) executeTools(ctx context.Context, turn, step int, calls []gateway.ContentBlock) error {
+	for _, call := range calls {
+		arguments := string(call.Input)
+		if arguments == "" {
+			arguments = "{}"
+		}
+		callSeq, err := runner.append(journal.Event{
+			Type: "tool/call",
+			Data: toolCallData{
+				Turn:      turn,
+				Step:      step,
+				CallID:    call.ID,
+				Name:      call.Name,
+				Arguments: arguments,
+			},
+		})
+		if err != nil {
+			return err
+		}
+		runner.sink.ToolCall(call.ID, call.Name, rawJSONObject(json.RawMessage(arguments)))
+		result := runner.tools.Execute(ctx, call.Name, arguments)
+		var errorMeta any
+		if result.IsError {
+			errorMeta = map[string]any{"name": result.ErrorName, "code": result.ErrorCode}
+		}
+		resultData := toolResultEventData{Turn: turn, Step: step}
+		resultData.Message.Role = "tool"
+		resultData.Message.Source = messageSource{Kind: "tool"}
+		resultData.Message.ToolCallID = call.ID
+		resultData.Message.Content = []messageContentBlock{{Type: "text", Text: result.Text}}
+		resultData.Message.IsError = result.IsError
+		resultData.Message.ID = modelMessageID(runner.SessionID(), runner.writer.NextSeq())
+		if result.IsError {
+			resultData.Error = &struct {
+				Name string `json:"name"`
+				Code string `json:"code"`
+			}{Name: result.ErrorName, Code: result.ErrorCode}
+		}
+		if _, err := runner.append(journal.Event{
+			Type:            "tool/result",
+			Data:            resultData,
+			SurfaceOp:       "append",
+			SourceEventSeqs: callSeq,
+		}); err != nil {
+			return err
+		}
+		runner.state.messages = append(runner.state.messages, gateway.Message{
+			Role: "user",
+			Content: []gateway.ContentBlock{{
+				Type:      "tool_result",
+				ToolUseID: call.ID,
+				Content:   []gateway.ContentBlock{{Type: "text", Text: result.Text}},
+				IsError:   result.IsError,
+			}},
+		})
+		status := "completed"
+		if result.IsError {
+			status = "error"
+		}
+		runner.sink.ToolResult(call.ID, status, result.Text, errorMeta)
+	}
+	return nil
+}
+
+// headerData builds the request/header row: the exact model configuration and
+// tool schema set of this step's request.
+func (runner *Runner) headerData(turn, step int) requestHeaderData {
+	reason := "change"
+	if turn == 1 && step == 1 {
+		reason = "initial"
+	}
+	header := headerEpoch{Config: requestConfig{
+		Provider:        "deepseek",
+		Model:           runner.config.Model,
+		ReasoningEffort: runner.config.Effort,
+		MaxTokens:       runner.config.MaxTokens,
+		ContextWindow:   defaultContextWindow,
+	}}
+	for _, schema := range runner.tools.Schemas() {
+		header.Tools = append(header.Tools, headerTool{
+			Name:        schema.Name,
+			Description: schema.Description,
+			Parameters:  schema.Parameters,
+		})
+	}
+	return requestHeaderData{Header: header, Reason: reason}
+}
+
+// toolSchemas projects the preset onto the gateway request shape.
+func (runner *Runner) toolSchemas() []gateway.ToolSchema {
+	schemas := runner.tools.Schemas()
+	projected := make([]gateway.ToolSchema, 0, len(schemas))
+	for _, schema := range schemas {
+		projected = append(projected, gateway.ToolSchema{
+			Name:        schema.Name,
+			Description: schema.Description,
+			Parameters:  schema.Parameters,
+		})
+	}
+	return projected
+}
+
+// emitAssistant projects committed thinking and text blocks in message order.
+func (runner *Runner) emitAssistant(blocks []gateway.ContentBlock) {
+	for _, block := range blocks {
+		switch block.Type {
+		case "thinking":
+			runner.sink.Thinking(block.Text)
+		case "text":
+			runner.sink.Text(block.Text)
+		}
+	}
+}
+
+// failTurn closes the current turn with a structured failure reason.
+func (runner *Runner) failTurn(turn int, cause error) Outcome {
+	reason := failureReason(cause)
+	if runner.state.openStep > 0 {
+		if _, err := runner.append(journal.Event{
+			Type: "step/end",
+			Data: stepData{Turn: turn, Step: runner.state.openStep},
+		}); err != nil {
+			return runner.journalFailure(err)
+		}
+		runner.state.openStep = 0
+	}
+	if _, err := runner.append(journal.Event{Type: "turn/end", Data: turnEndData{Turn: turn, Reason: reason}}); err != nil {
+		return runner.journalFailure(err)
+	}
+	runner.state.openTurn = false
+	runner.sink.TurnEnd(turn, reason)
+	runner.sink.Final(runner.SessionID(), reason, "")
+	return Outcome{
+		SessionID: runner.SessionID(),
+		Reason:    reason,
+		Err:       cause,
+	}
+}
+
+// journalFailure reports an unrecoverable writer failure. The journal could not
+// be appended, so no turn/end is fabricated.
+func (runner *Runner) journalFailure(cause error) Outcome {
+	if runner.sink != nil {
+		runner.sink.Error(cause.Error())
+	}
+	return Outcome{SessionID: runner.SessionID(), Err: cause}
+}
+
+func (runner *Runner) maxTurnsError() error {
+	return &gateway.Error{
+		Code:    "MAX_TURNS",
+		Message: fmt.Sprintf("agent loop exceeded --max-turns (%d) without settling the turn", runner.config.MaxSteps),
+	}
+}
+
+// completedReason maps a settled finish reason onto the durable turn reason.
+func completedReason(finish gateway.FinishReason) map[string]any {
+	if finish.Kind == "max-tokens" {
+		return map[string]any{"kind": "max-tokens"}
+	}
+	return map[string]any{"kind": "completed"}
+}
+
+// failureReason maps a runtime failure onto the durable turn reason.
+func failureReason(cause error) map[string]any {
+	code := gateway.ErrorCode(cause)
+	if code == gateway.CodeAborted {
+		return map[string]any{"kind": "aborted", "reason": map[string]any{"kind": "user"}}
+	}
+	if code == "" {
+		if errors.Is(cause, context.Canceled) {
+			return map[string]any{"kind": "aborted", "reason": map[string]any{"kind": "user"}}
+		}
+		code = "UNKNOWN"
+	}
+	return map[string]any{
+		"kind": "error",
+		"error": map[string]any{
+			"message": cause.Error(),
+			"code":    code,
+		},
+	}
+}
+
+// toolCallsOf extracts the step's tool calls in message order.
+func toolCallsOf(blocks []gateway.ContentBlock) []gateway.ContentBlock {
+	var calls []gateway.ContentBlock
+	for _, block := range blocks {
+		if block.Type == "tool_use" {
+			calls = append(calls, block)
+		}
+	}
+	return calls
+}
+
+// textOf concatenates one assistant message's text blocks; the terminal answer
+// is the last committed assistant message's text.
+func textOf(blocks []gateway.ContentBlock) string {
+	var builder strings.Builder
+	for _, block := range blocks {
+		if block.Type == "text" {
+			builder.WriteString(block.Text)
+		}
+	}
+	return builder.String()
+}

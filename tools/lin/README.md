@@ -1,16 +1,28 @@
-# `lin` — the minimal Linhome harness (M0: journal tooling)
+# `lin` — the minimal Linhome harness (M0 journal tooling + M1 workshop chat)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module is the **M0 journal tooling**: it reads, verifies, segments, and stitches the
-line's v4 session journals without Node in the critical path and without ever writing to a
-live journal. `lin chat` and the journal *writer* are the next milestones (see
-[what remains](#what-remains-for-lin-chat)).
+This module contains two milestones on branch `lin/m1-chat` (tool version `0.2.0`):
 
-The Go implementation is a port of the offline PowerShell prototype
+- **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
+  journals without Node in the critical path, and never writes to a live journal.
+- **M1 — `lin chat`.** One isolated *workshop home*, a real DeepSeek
+  Anthropic-compatible Messages gateway, six native tools, a **v4 journal writer** with
+  crash repair and the app's cross-process write lease, session resume, a line-oriented UI,
+  and the `--headless --json` NDJSON projection.
+
+The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
 ([`tools/journal/journal-codec.mjs`](../journal/journal-codec.mjs)); the physical contract is
-described in [docs/JOURNAL-SEGMENTS.md](../../docs/JOURNAL-SEGMENTS.md) and the format
-authority is `packages/session/session-persistence-jsonl/src/`.
+described in [docs/JOURNAL-SEGMENTS.md](../../docs/JOURNAL-SEGMENTS.md). The format, lease,
+gateway wire, and event shapes are taken from the DSH source contracts
+(`packages/session/session-persistence-jsonl/src/`, `packages/core/session/src/`,
+`packages/llm/llm-deepseek/src/`, `packages/bundle/headless/src/json-stream.ts`) and the
+milestone record is [docs/M1-CHAT.md](../../docs/M1-CHAT.md).
+
+**No live home is written by anything here.** `lin chat` refuses a workshop home that overlaps
+`DSH_HOME` or this line's live home (`C:\Linhome\home`); journal writes additionally apply the
+live-sessions refusal rules. The workshop home is an ordinary directory you own, e.g.
+`D:\lin-workshop\home` or `<checkout>\tools\lin\.lin-home`.
 
 ## Build
 
@@ -22,7 +34,7 @@ go build -o lin     ./cmd/lin     # POSIX
 
 Dependencies: Go standard library plus `github.com/klauspost/compress/zstd` (vendored, so the
 build works without network). The vendored decoder validates each frame's checksum and decodes
-independently framed append batches.
+independently framed append batches; the writer uses the same library to emit checksummed frames.
 
 ## Commands
 
@@ -32,10 +44,271 @@ lin journal verify <file|archive-dir> [--require-complete] [--encoding zstd|none
 lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
                          [--allow-copy] [--allow-torn-tail]
 lin journal stitch <archive-dir> --out <file>
+lin chat [options] [task words...]
 lin version
 ```
 
-### inspect
+---
+
+# M1: `lin chat`
+
+`lin chat` runs one agent session in an isolated workshop home. It is a working minimal
+daily-driver slice, not a DSH replacement: read the security limits and the "not implemented"
+list below before using it with a real key.
+
+```powershell
+# one-shot, machine-readable (no network in the offline test suite uses mock endpoints)
+$env:DEEPSEEK_API_KEY = '<key from your credential store>'   # never commit this
+lin chat --headless --json --home D:\lin-workshop\home "List the files in the workspace and summarize them"
+
+# resume the same session by id
+lin chat --headless --json --home D:\lin-workshop\home --session-id session-... "Now do X"
+
+# line-oriented REPL (each stdin line is one user turn; /exit ends it)
+lin chat --home D:\lin-workshop\home
+```
+
+## Flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--home <dir>` | `$LIN_HOME`, else `<cwd>/.lin-home` | Isolated workshop home. Refused if it overlaps the live DSH home / `C:\Linhome\home`. |
+| `--workspace <dir>` | `<home>/workspace` | The only filesystem the tools may touch; must stay inside the home. |
+| `--model <id>` | `deepseek-flash` | Model id on the Messages wire. |
+| `--session-id <id>` | fresh `session-<uuid>` | Resume that session when stored under the home; otherwise create it with that id. |
+| `--headless` | off | Run one task and exit. Exit 0 only when the durable turn completed. |
+| `--json` | off | Newline-delimited JSON projection on stdout (implies `--headless`). |
+| `--max-turns <n>` | 16 | Safety bound on agent loop iterations (model calls) per user turn. |
+| `--max-tokens <n>` | 8192 | Per-response output token cap. |
+| `--effort <level>` | `high` | Reasoning effort: `off`, `low`, `high`, `max` (`off` sends `thinking: {type: disabled}`). |
+| `--base-url <url>` | `$DEEPSEEK_BASE_URL`, else `https://api.deepseek.com/anthropic` | Messages API root (`/v1` is added unless the path already ends in `/v1`). |
+| `--cache-control` | off | Send explicit `cache_control: ephemeral` breakpoints (system block + last tool). Off by default because the endpoint caches the stable prefix server-side and the app's adapter sends none. |
+
+The API key is read from **`DEEPSEEK_API_KEY` only**. It is never written to the journal, the
+workspace, tool subprocess environments, or logs; the gateway client never prints it in errors.
+
+## Home and workspace layout
+
+```text
+<home>/
+  AGENTS.md                                      optional, read-only workshop instructions
+  workspace/                                     the only filesystem tools may touch
+  sessions/
+    --C-Users-you-lin-workshop-home-workspace--/ project key = the session cwd (the workspace)
+      session-.../                               session id, path-encoded like the app
+        session.v4.jsonl.zstd                    the v4 journal
+        session.lock                             POSIX lease file only (Windows uses a named semaphore)
+```
+
+The project-key and session-directory encodings are byte-compatible with
+`session-persistence-jsonl/src/format.ts` (`projectKey`, `encodeSegment`). The header records
+`cwd` = workspace, `isSeeded: false`, `delegationDepth: 0`, and deliberately **omits
+`agentPreset`** so a later DSH resume is not tied to a composition this workshop does not have.
+
+## What one turn writes
+
+Every durable append is exactly one checksummed Zstandard frame (header frame first). A
+representative two-step turn with one tool call:
+
+| # | row | notes |
+|---|---|---|
+| 1 | `turn/start` | `{turn}` |
+| 2 | `step/start` | `{turn, step}` |
+| 3 | `system/message` | once per session; assembled prompt, source `system-prompt` |
+| 4 | `user/message` | `surfaceOp: "append"` |
+| 5 | `request/header` | exact config + six tool schemas, `reason: initial` or `change` |
+| 6 | `request/context` | `{provider, model}` |
+| 7 | `assistant/message` | committed content, `usage` (incl. `cacheReadTokens`), compact `stream`, replay envelope in `source.replayState` |
+| 8 | `tool/call` | `{turn, step, callId, name, arguments}` (arguments are the raw JSON string) |
+| 9 | `tool/result` | `surfaceOp: "append"`, `sourceEventSeqs: [callSeq]`, error metadata when the tool failed |
+| 10 | `step/end` | |
+| 11 | `step/start` … repeat 5–10 … `step/end` | |
+| 12 | `turn/end` | `{kind: completed}`, `{kind: max-tokens}`, `{kind: error, error}`, or `{kind: aborted, reason}` |
+
+Message payloads follow the v4 shapes observed in the app's headless-profile session fixture
+(`user/message`, `assistant/message` with `usage`/`stream`/`replayState`, `tool/result` with
+`sourceEventSeqs`). Full acceptance of a `lin`-written session by the **DSH reader** has not been
+drilled yet; see [what is not implemented](#what-is-not-implemented-in-m1).
+
+## Journal writer contract
+
+The writer reproduces the v4 physical contract of
+`session-persistence-jsonl/src/{format,zstd,storage}.ts`:
+
+- the header line (`type: "session"`, `version: 4`, `id`, `createdAt`, `cwd`, `isSeeded`,
+  `delegationDepth`) is its own first frame;
+- every `Append` batch is one complete, independently decodable Zstandard frame with the checksum
+  flag set; rows are `{type, seq, time, data}` plus optional `surfaceOp` / `sourceEventSeqs`;
+- `seq` is contiguous from 0 and equals log length (`seq = log.length`);
+- each batch is `fsync`ed before `Append` returns; a failed write or sync truncates the file back
+  to its pre-batch size and fsyncs the rollback, so a retry cannot duplicate seq numbers;
+- on resume the container is scanned and validated first; a **torn final frame is truncated back
+  to the last complete frame** before the next append, so no torn bytes are left behind;
+- unknown event types are preserved as opaque row JSON across a resume/append cycle;
+- finalisation is no-op: the journal needs no close marker, every append is already durable.
+
+**Recovery limitation:** the app additionally recovers the complete event records inside a torn
+frame (prefix decompression) and re-appends them durably. `lin` truncates the torn frame and
+discards its partial content; a crash can therefore lose at most the in-flight batch, never
+damage the committed prefix.
+
+## Cross-process write lease
+
+One writer per session, arbitrated by the kernel, matching the app's contract:
+
+- **Windows:** a named kernel semaphore
+  `Local\dsh-session-lock-<sha256(lowercase(absolute session.lock path))>`, created with count
+  1/1 and acquired with a zero-timeout wait, exactly like
+  `session-persistence-jsonl/src/win32.ts`. Holding the handle holds the lease; the kernel
+  destroys it when the last handle closes, including process death, so a crashed writer never
+  blocks a successor. `internal/journal/lease_windows_test.go` pins the name derivation.
+- **POSIX:** non-blocking `flock(2)` on `session.lock`, with the app's inode re-check after
+  locking; the lock file is kept after release.
+
+Both create/open paths take the lease before materialising or repairing bytes, and a second
+`lin` writer (or a DSH writer following the same contract) gets a clean "already owned" error
+instead of interleaving appends.
+
+## Gateway contract
+
+`internal/gateway` speaks the same Messages wire as `packages/llm/llm-deepseek`:
+
+- `POST <base>/v1/messages` (the `/v1` is not doubled when the base already ends in it);
+- headers `content-type: application/json`, `accept: text/event-stream`,
+  `anthropic-version: 2023-06-01`, and the key as `authorization: Bearer <key>` (the app's
+  API-key default);
+- body `model`, `stream: true`, `messages`, `max_tokens`, `thinking: {type}`, optional
+  `output_config: {effort}`, `system` (string), and `tools[]` as
+  `{name, description, input_schema}`;
+- SSE events `message_start`, `content_block_start|delta|stop`, `message_delta`, `message_stop`
+  are translated to the neutral stream (`block-start`, `text/reasoning-delta`, `tool-call-delta`,
+  `block-end`, `usage`, `finish`) with:
+  - **thinking blocks and signatures preserved** (the signature is replayed through the durable
+    `source.replayState` envelope on later requests),
+  - `tool_use` / `tool_result` blocks with strict JSON-object argument validation,
+  - **prompt-cache accounting** (`cache_read_input_tokens`, `cache_creation_input_tokens`) mapped
+    into `usage.cacheReadTokens` / `usage.cacheWriteTokens` and written to the journal and the
+    projection. Like the app's adapter, `lin` sends no client-side `cache_control` breakpoints by
+    default (the DeepSeek endpoint caches the stable prefix server-side); `--cache-control` opts
+    into explicit ephemeral breakpoints on the system block and last tool for endpoints that
+    want them,
+  - classified failures (`HTTP_ERROR`, `MALFORMED_RESPONSE`, `STREAM_CLOSED`, `EMPTY_RESPONSE`,
+    `INVALID_TOOL_ARGUMENTS`, `PROVIDER_ERROR`, `ABORTED`, `TRANSPORT`) instead of partial results.
+
+There is no retry/backoff, no idle-watchdog, and no streaming text UI in M1: a failed stream ends
+the turn with a durable `turn/end` error, and headless text is projected from committed messages
+(so a discarded attempt never appears in the output).
+
+## Context assembly
+
+The system prompt is assembled once per process (stable prefix for caching), in this order:
+
+1. fixed harness identity/operating rules (workshop confinement, data-not-orders, evidence habit);
+2. `<home>/AGENTS.md`, then `<workspace>/AGENTS.md`, both **read-only** (missing file contributes
+   nothing; each is capped at 24 KiB);
+3. environment facts (model, workspace, home, local date) and the approval policy note.
+
+Tool schemas (six native tools) follow the system prompt in the request. History is rebuilt from
+the journal on resume: `user/message`, `assistant/message` (with thinking signatures from
+`replayState`), and `tool/result` become Messages history, merged into valid alternating
+user/assistant turns with tool results placed before other user content.
+
+## Tools and the non-interactive approval policy
+
+Six native tools, model-visible under the same names as the live line: `pwsh`, `read`, `write`,
+`edit`, `grep`, `glob`.
+
+- **Filesystem confinement:** every path (relative or absolute) resolves inside the workspace.
+  Absolute paths outside it, `..` traversal, and paths whose existing part resolves through a
+  symlink outside it are refused with `PATH_DENIED`.
+- **Shell allowlist:** there is no approval prompt in an isolated workshop. `pwsh` commands are
+  validated against a narrow read-oriented first-token allowlist (`echo`, `Write-Output`,
+  `Get-Content`, `Get-ChildItem`, `Get-Location`, `Get-FileHash`, `Test-Path`, `Select-String`,
+  `Get-Command`, `cat`/`type`/`dir`/`ls`/`head`/`tail`, `findstr`, `where`, `which`, `whoami`,
+  `hostname`, `sha256sum`, …), and refused when they contain a write redirect, file-mutating
+  cmdlet, nested execution, path invocation, variable/expression execution, network fetch, or a
+  powerful interpreter (`git`/`go`/`python`/`node` are deliberately **not** allowlisted in M1).
+  A denial is a durable `tool/result` error with `error.code: APPROVAL_DENIED`; the model sees it
+  and the turn continues.
+- **Environment scrub:** tool subprocesses run without `DEEPSEEK_API_KEY`, `DSH_*`/`LIN_*`, and
+  any variable whose name looks like a token/secret/password/API key.
+- **Output caps:** tool text is capped at 64 KiB; grep stops after 250 matches, glob after 500
+  files, shell capture at 256 KiB; workspace walks skip `.git` and do not follow symlinks.
+- Shell detection: `pwsh` when installed, else `powershell.exe` on Windows (M1 works on Windows
+  PowerShell 5.1 too), else `sh`/`bash` on POSIX. Timeouts default to 60 s, capped at 300 s.
+
+## Headless JSON projection
+
+`--json` mirrors the DSH headless contract (`packages/bundle/headless/src/json-stream.ts`): one
+JSON object per line, events derived only from committed journal events:
+
+| event | shape |
+|---|---|
+| `session` | `{type, sessionId, cwd}` (written first) |
+| `status` | `{type:"status", phase:"turn_start"\|"step_start"\|"step_end"\|"turn_end", turn, step?, reason?, usage?}` |
+| `thinking` | `{type, text}` — one committed reasoning block |
+| `text` | `{type, text}` — one committed text block |
+| `tool_call` | `{type, callId, tool, input}` (input parsed, invalid JSON kept as text) |
+| `tool_result` | `{type, callId, status:"completed"\|"error", result, error?}` |
+| `error` | `{type, message}` — runner failure outside a turn |
+| `final` | `{type, sessionId, reason: <durable turn reason>\|null, text}` (not bounded) |
+
+Every string and key is capped at 8 KiB (`truncated: true` flags a cut) and every non-final line
+at 32 KiB, like the app. **Exit code 0 only when the durable turn ended `completed`**; an in-turn
+failure still emits `final` (with `reason.kind == "error"`) and exits 1.
+
+Without `--json`, `--headless` prints only the final answer on stdout; the interactive REPL prints
+committed assistant text and `[tool]` activity lines.
+
+### Chat exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | the turn (headless) or every REPL turn completed |
+| 1 | model/turn/runtime failure (including malformed stream, max-turns, failed tool loop) |
+| 2 | usage / configuration (missing key, bad flags, empty task) |
+| 3 | verification/data failure (reserved for journal commands) |
+| 4 | safety refusal (live-home workshop home) |
+
+## Running against a real key later
+
+1. Put the key in the environment for one invocation, never in a file inside the workshop:
+   `$env:DEEPSEEK_API_KEY = '<key>'` (the live line's credential store can supply it when the
+   owner decides to wire that in; M1 intentionally has no credential-store integration).
+2. Use a fresh isolated home and a small task first:
+
+   ```powershell
+   lin chat --headless --json --home D:\lin-workshop\home --max-turns 4 `
+     "Read AGENTS.md in the workspace, list the files, and summarize them"
+   ```
+
+3. Inspect the durable result with the M0 oracle:
+
+   ```powershell
+   lin journal inspect D:\lin-workshop\home\sessions\--...--\session-...\session.v4.jsonl.zstd
+   lin journal verify  D:\lin-workshop\home\sessions\--...--\session-...\session.v4.jsonl.zstd --require-complete
+   ```
+
+4. Cost notes: `--effort high` with thinking enabled is the daily-driver default; use
+   `--effort off` for cheap mechanical turns. The projection reports cache-read tokens, but M1
+   has no cost meter. Keep tasks short until the `--max-turns` bound and failure handling have
+   been exercised against the real endpoint.
+
+## What is not implemented in M1
+
+Deliberately out of this slice (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list and
+the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI styling,
+compaction/checkpoint tools, memory injection, skills, schedules, jobs, subagents, web
+search/fetch, images/attachments, provider retries/backoff, DSH journal interop drill (DSH
+reading a `lin`-written session, and vice versa), and cross-implementation lease contention
+against a live DSH process. The journal format, lease identity, and message payload shapes follow
+the documented DSH contracts, but byte-for-byte adoption by DSH is **not yet proven**.
+
+---
+
+# M0: `lin journal`
+
+## inspect
 
 Read-only physical and logical facts: container size and SHA-256, complete-prefix size and hash,
 torn-tail offset, frame count, header metadata, event count, seq range, first/last event
@@ -48,7 +321,7 @@ lin journal inspect 'D:\archive\session.v4.jsonl.zstd'
 lin journal inspect --json 'D:\archive\session.v4.jsonl.zstd' | ConvertFrom-Json
 ```
 
-### verify
+## verify
 
 `verify <file>` decodes every complete Zstandard frame and parses every row envelope
 (`type`, `seq`, `time`), enforces the v4 header and `seq = log.length` contiguity, and reports a
@@ -62,7 +335,7 @@ contiguous seq ranges across volumes, a fresh byte-identical stitch, and the sti
 header hash, event count, seq extent, and event-sequence digest. Verification never modifies the
 archive.
 
-### segment
+## segment
 
 Splits one logical journal into frame-aligned physical volumes plus `manifest.json` and
 `manifest.sha256`, schema-compatible with the PowerShell archiver (`format:
@@ -84,7 +357,7 @@ stitching the volumes reproduces the source bytes exactly.
 - After writing, a non-live source is re-hashed and must still match, proving the archive run
   did not modify it.
 
-### stitch
+## stitch
 
 Verifies the archive first, then publishes the stitched journal to `--out`. The output must not
 exist and must not be under a live sessions path. The stitched bytes are compared with
@@ -119,7 +392,7 @@ and the ordered `segments[]` table (index, file, kind, sourceOffset, bytes, sha2
 seq range, event times, `frameCount` for zstd or `lineCount` for plain). See
 [docs/JOURNAL-SEGMENTS.md](../../docs/JOURNAL-SEGMENTS.md) for the full field table.
 
-## Exit codes
+### Journal exit codes
 
 Same convention as the PowerShell archiver:
 
@@ -145,7 +418,8 @@ A path is treated as live when either rule matches:
 Rule 2 is a deliberate superset: this install's live home is `C:\Linhome\home` and its journals
 are under `C:\Linhome\home\sessions`, which rule 1 does not cover. The extension keeps the Go
 port from archiving or overwriting the live home even though the prototype's pattern would not
-match it.
+match it. `lin chat` applies the same rule to its workshop home, and refuses explicitly any home
+that overlaps `DSH_HOME` or `C:\Linhome\home`.
 
 ## Parity with the PowerShell prototype
 
@@ -159,7 +433,7 @@ opened for writing, and no archive was written under the live home):
 - Segmenting a 753,597-byte journal and the largest 28,821,254-byte journal (4,075 frames,
   62,080 events) with identical thresholds produced **identical segment file names** (102 and
   34 volumes) and manifest differences of **0** after excluding `createdAt` and `tool`
-  (intentional: `lin/0.1.0` vs `segment-journal.ps1/1`).
+  (intentional: `lin/0.2.0` vs `segment-journal.ps1/1`).
 - Each tool verifies and stitches the other's archive byte-identically (sha256 of the stitched
   result equals the source on both directions), including header-only journals, `compression:
   none` journals, and torn-tail `byte-identical-prefix` archives.
@@ -174,7 +448,7 @@ on the same read-only copy and compare the fields listed above; and run
 `lin journal segment <copy> --out <b>` with the same thresholds, then verify/stitch each
 archive with the *other* tool.
 
-## Tests
+# Tests
 
 ```powershell
 cd tools\lin
@@ -183,27 +457,46 @@ go test ./... -short     # skips the live-journal copies
 go test ./cmd/lin -run TestRealJournalCopiesReadOnly -v
 ```
 
-The tests build synthetic v4 journals (multiple Zstandard frames, user/assistant/compaction
-rows), cover segmentation round-trips (byte-identical), corruption, torn tails, seq holes,
-header/envelope damage, live-path refusals and `--allow-copy`, header-only and plain journals,
-and read-only copies of the real journals. Point them at another sessions root with
-`LINHOME_LIVE_SESSIONS=<root>`; they skip when `C:\Linhome\home\sessions` is absent.
+Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
+
+- **journal:** synthetic v4 journals (multiple Zstandard frames, user/assistant/compaction rows),
+  writer layout/header/frame-per-batch/seq/fsync independence, resume seq continuation, torn-tail
+  truncation, lease contention, unknown-event round-trip, live-path refusal, segment/stitch
+  round-trips (byte-identical), corruption, seq holes, header/envelope damage, `--allow-copy`,
+  header-only and plain journals, and read-only copies of the real journals.
+- **chat:** full mock turn writes a v4 journal that `lin journal verify --require-complete`
+  accepts (asserted in-test *and* through the CLI in `cmd/lin`); resume continues `seq` and
+  replays history in wire order; interrupted turns are healed with synthetic closers; a torn frame
+  is repaired on the next open; malformed SSE ends the turn with a durable error and exits
+  nonzero; tool allowlist denial becomes a durable `APPROVAL_DENIED` tool result; the
+  `--max-turns` bound fails the turn; JSON projection order/bounds; headless vs interactive
+  plain output.
+- **gateway:** request projection (path, auth headers, body fields, tool schemas, thinking/
+  effort), SSE translation (thinking signatures, text, tool call deltas, cache usage), and
+  classified failures (HTTP error, event ordering, invalid JSON, truncated stream, provider
+  error event, invalid tool arguments, empty response).
+- **tools:** workspace confinement (relative/absolute/symlink), read/write/edit, grep/glob,
+  shell allowlist accept/deny matrix, an actual read-only PowerShell command round trip, and
+  environment scrubbing of `DEEPSEEK_API_KEY`.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
-`t.TempDir()` directory, and runs every operation against the copy.
+`t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
+root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\sessions` is absent.
 
-## What remains for `lin chat`
+# Package layout
 
-M0 also calls for `lin chat` in an isolated workshop home. Still to build:
-
-- a v4 journal **writer**: header/frame encoding, one frame per append batch, fsync, torn-tail
-  rollback, and the cross-process write lease (Windows named semaphore / POSIX `flock`);
-- the DeepSeek Anthropic-wire gateway (SSE, tool_use/thinking blocks, prompt caching);
-- the agent loop, context assembly (home + workspace `AGENTS.md`, living-memory read-only
-  injection), six native tools, and the `--headless --json` turn projection;
-- `lin journal inspect/verify` already provide the acceptance oracle for those journals:
-  a `lin`-written journal must inspect cleanly and stitch back byte-identically.
-
-The journal package (`internal/journal`) is exported for that use: `Analyze`, `PlanSegments`,
-`Segment`, `VerifyArchive`, `VerifyJournal`, `LoadJournal`, `ScanZstdFrames`, `DecodeFrame`,
-`DetectEncoding`, and `IsLiveJournalPath`.
+```text
+tools/lin/
+  cmd/lin/                     CLI: journal commands, chat command, exit codes, reports
+  internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
+                               v4 writer, Windows named-semaphore / POSIX flock lease, layout
+  internal/gateway/            DeepSeek Messages wire client: request projection, SSE parser,
+                               stream translator, usage/replay accounting
+  internal/tools/              six native tools, workspace confinement, approval allowlist,
+                               shell runner and environment scrub
+  internal/chat/               agent loop, context assembly, history replay, sinks (JSON/plain),
+                               session lifecycle and crash repair
+  internal/mockllm/            scripted offline Messages endpoint (tests only)
+  internal/testfixture/        synthetic v4 journal builder (tests only)
+  vendor/github.com/klauspost/compress/zstd   vendored zstd
+```

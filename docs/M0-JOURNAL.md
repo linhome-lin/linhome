@@ -6,7 +6,8 @@ Status: milestone note for M0 on branch `lin/m0-journal`. The Go tooling lives i
 [`tools/journal/journal-codec.mjs`](../tools/journal/journal-codec.mjs)) defined by
 [JOURNAL-SEGMENTS.md](JOURNAL-SEGMENTS.md). It is offline tooling: nothing in the running
 Harness calls it, no live home file is written, and `lin chat` (the other M0 deliverable) is not
-started yet.
+started on this branch. It is implemented on the M1 branch (`lin/m1-chat`); see
+[M1-CHAT.md](M1-CHAT.md).
 
 This page records the Go contract and the parity evidence with the PowerShell codec; the
 per-command reference is [`tools/lin/README.md`](../tools/lin/README.md).
@@ -124,7 +125,7 @@ go vet ./...      # ok
 go test ./...     # ok (cmd/lin 17s including 10 live-journal copies; internal/journal 5s)
 ```
 
-## Next steps toward M0 completion
+## Next steps after M0 (delivered by M1 on branch `lin/m1-chat`)
 
 1. **v4 journal writer** with the same physical contract (header frame + one frame per append
    batch, fsync, truncate-back on failure) and DSH's cross-process write lease, so `lin` never

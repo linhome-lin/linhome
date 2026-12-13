@@ -1,5 +1,6 @@
 // Command lin is the minimal Linhome harness. M0 ships the offline journal
-// tooling: inspect, verify, segment, and stitch v4 session journals.
+// tooling (inspect, verify, segment, stitch v4 session journals); M1 ships the
+// isolated workshop chat (lin chat).
 package main
 
 import (
@@ -23,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -31,6 +32,7 @@ usage:
   lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
                            [--allow-copy] [--allow-torn-tail]
   lin journal stitch <archive-dir> --out <file>
+  lin chat [options] [task words...]
   lin version
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,
@@ -99,10 +101,14 @@ func usagef(format string, args ...any) error {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runWithInput(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithInput(args, os.Stdin, stdout, stderr)
+}
+
+func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, rootUsage)
 		return exitUsage
@@ -116,6 +122,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "journal":
 		return runJournal(args[1:], stdout, stderr)
+	case "chat":
+		return runChat(args[1:], stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "lin: unknown command %q\n\n%s", args[0], rootUsage)
 		return exitUsage
