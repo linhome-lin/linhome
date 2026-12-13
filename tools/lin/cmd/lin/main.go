@@ -24,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, local runtime)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -33,6 +33,7 @@ usage:
                            [--allow-copy] [--allow-torn-tail]
   lin journal stitch <archive-dir> --out <file>
   lin chat [options] [task words...]
+  lin local <list|fetch|start|stop|status|test> [options]
   lin version
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,
@@ -124,6 +125,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runJournal(args[1:], stdout, stderr)
 	case "chat":
 		return runChat(args[1:], stdin, stdout, stderr)
+	case "local":
+		return runLocal(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "lin: unknown command %q\n\n%s", args[0], rootUsage)
 		return exitUsage
@@ -153,8 +156,9 @@ func runJournal(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// fail prints err and returns the matching exit code.
-func fail(stderr io.Writer, err error) int {
+// classifyExitCode maps an error onto the shared CLI exit contract: 1 runtime,
+// 2 usage/invalid input, 3 verification/data, 4 safety refusal.
+func classifyExitCode(err error) int {
 	code := exitRuntime
 	var commandError *cliError
 	switch {
@@ -167,6 +171,12 @@ func fail(stderr io.Writer, err error) int {
 	case journal.IsRefusal(err):
 		code = exitRefusal
 	}
+	return code
+}
+
+// fail prints err and returns the matching exit code.
+func fail(stderr io.Writer, err error) int {
+	code := classifyExitCode(err)
 	fmt.Fprintf(stderr, "lin journal: %v\n", err)
 	return code
 }

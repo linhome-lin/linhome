@@ -1,7 +1,8 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module contains four milestones on branch `lin/m3-ui-resume` (tool version `0.4.0`):
+This module contains four milestones plus the local-runtime owner on branch `lin/local-go` (tool
+version `0.4.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -24,6 +25,14 @@ This module contains four milestones on branch `lin/m3-ui-resume` (tool version 
   persistence/session-data/projection/title read path (the layer below `SessionController`) and
   proves list/open/history/projections. Evidence, matrix, and remaining gaps:
   [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md).
+- **Local runtime owner (this branch).** `internal/local` is the Go owner of the contract
+  [`docs/LOCAL-RUNTIME.md`](../../docs/LOCAL-RUNTIME.md) designed and the
+  [`tools/local-runtime/`](../local-runtime/README.md) PowerShell prototype proved: a pinned,
+  SHA-256-verified GGUF/runtime cache, a loopback-only `llama-server` launcher and supervisor, a
+  re-validated PID stop path, and `lin local list|fetch|start|stop|status|test`. `lin chat
+  --provider local` adds the local route to the session journal (`local-llama-cpp`), one
+  latency/cost telemetry line per model call (`costUsd: 0`, tokens, wall time, TTFT, tokens/s), and
+  an opt-in `--fallback-remote` policy.
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -69,6 +78,7 @@ lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
                          [--allow-copy] [--allow-torn-tail]
 lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
+lin local <list|fetch|start|stop|status|test> [options]
 lin version
 ```
 
@@ -110,6 +120,11 @@ lin chat --home D:\lin-workshop\home
 | `--max-tokens <n>` | 8192 | Per-response output token cap. |
 | `--effort <level>` | `high` | Reasoning effort: `off`, `low`, `high`, `max` (`off` sends `thinking: {type: disabled}`). |
 | `--base-url <url>` | `$DEEPSEEK_BASE_URL`, else `https://api.deepseek.com/anthropic` | Messages API root (`/v1` is added unless the path already ends in `/v1`). A loopback URL (`127.0.0.1`/`localhost`) addresses a local inference server and needs no API key. |
+| `--provider local` | off | Run the turn against a `llama-server` sidecar started by `lin local start`. Requires a loopback `--base-url`, sends no credential, records the route name `local-llama-cpp`, and writes local telemetry (see below). |
+| `--local-cache-root <dir>` | `$LIN_LOCAL_CACHE`, else the repository cache | Local runtime state root used for provenance (PID record) and the `logs/local-turns.jsonl` telemetry. |
+| `--fallback-remote` | off | With `--provider local`: probe `/health` before each turn and run that turn on the remote fallback route when the sidecar is unhealthy. Needs `DEEPSEEK_API_KEY`. Off by default: a failed probe fails the turn, and a turn that already produced tool calls is never replayed. |
+| `--fallback-base-url <url>` | `$DEEPSEEK_BASE_URL`, else the shipped endpoint | Remote Messages root for `--fallback-remote`. |
+| `--fallback-model <id>` | `deepseek-flash` | Remote model id for `--fallback-remote`. |
 | `--cache-control` | off | Send explicit `cache_control: ephemeral` breakpoints (system block + last tool). Off by default because the endpoint caches the stable prefix server-side and the app's adapter sends none. |
 
 For a non-loopback endpoint the API key is read from **`DEEPSEEK_API_KEY` only**. It is never
@@ -382,6 +397,90 @@ permission triple; no title → appends the fallback title citing the first huma
 rewrites a DSH-authored log's recorded permission/model state: the state-row backfill is skipped
 whenever the whole permission triple is present.
 
+## Local runtime owner (`lin local`)
+
+`internal/local` owns the runtime control plane designed in
+[docs/LOCAL-RUNTIME.md](../../docs/LOCAL-RUNTIME.md): a pinned llama.cpp
+`llama-server` sidecar on `127.0.0.1`, a verified GGUF/runtime cache, and a PID record that makes
+the started process stoppable only after its identity is re-validated. The sidecar is an external
+child process - no cgo, no in-process inference, no service install - and `lin` remains a pure Go
+binary.
+
+```powershell
+# from the repo root (cache: <repo>\tools\local-runtime\.cache; override with --cache-root or
+# $LIN_LOCAL_CACHE). No provider key is read on any of these paths.
+lin local list                                          # pinned models/runtimes + cache state
+lin local fetch --model smoke                           # resolve + resume-download + verify SHA-256
+lin local start --model smoke                           # start + /health wait + PID record
+lin local status --health                               # liveness + identity + live /health
+lin local test                                          # /health + /v1/models (no prompt)
+lin local test --prompt "Reply with the word OK"        # one explicit prompt (real inference)
+lin local stop                                          # validated stop, then verify port free
+
+# The local route in a workshop session (no DEEPSEEK_API_KEY needed).
+lin chat --headless --home D:\lin-workshop\home --provider local `
+  --base-url http://127.0.0.1:<port> --model qwen2.5-0.5b "Say hello"
+
+# Optional per-turn fallback to the remote route when the sidecar is unhealthy.
+$env:DEEPSEEK_API_KEY = '<key>'
+lin chat --headless --home D:\lin-workshop\home --provider local `
+  --base-url http://127.0.0.1:<port> --fallback-remote `
+  --fallback-base-url https://api.deepseek.com/anthropic --fallback-model deepseek-flash "Say hello"
+```
+
+Subcommands and the flags most operators need:
+
+| Command | Behavior |
+|---|---|
+| `list` | Read-only: pinned model registry (size/SHA-256/quant), registered runtime variants, cache presence, latest run record. |
+| `fetch` | Resolve on Hugging Face, cross-check the pinned size/digest, download with resume into `.part`, verify before the atomic rename, and record the runtime zip digest in `runtime-record.json`. `--offline` trusts only the pinned identity and the cache; `--dry-run` prints the plan and does no network or writes. |
+| `start` | Install/verify the runtime + model, allocate a free loopback port (or `--port`), spawn `llama-server`, wait for `/health`, write `run/latest.json` + a timestamped record, print `BASE_URL`, the Anthropic and OpenAI endpoints, PID, logs, and the stop command. `--dry-run` prints the exact argv and paths and starts nothing. |
+| `stop` | Stops only the recorded PID after re-reading the process: command line must name `llama-server` and the recorded model, the image must be `llama-server`, the start time must match within five seconds. No force flag skips these checks. |
+| `status` | Latest record, whether the process is alive and still the recorded one, whether the port is free, optionally the live `/health`. |
+| `test` | `GET /health` and `GET /v1/models`; `--prompt` adds one explicit non-streaming Messages call. The default never prompts the model. |
+
+Local state (all under the cache root; the repository cache is gitignored):
+
+```text
+<cache>/
+  models/<repo>/<file>.gguf     verified GGUF
+  runtime/<tag>-<variant>/      extracted llama-server + runtime-record.json
+  downloads/                    release zips and extraction staging
+  run/latest.json               latest PID record (one timestamped record per start)
+  logs/llama-server-*.log       server stdout/stderr
+  logs/local-turns.jsonl        local-route telemetry (one line per model call)
+```
+
+Local-route telemetry: every model call on the local route appends one JSON line to
+`<cache>/logs/local-turns.jsonl` with `route: "local-llama-cpp"`, `sessionId`, `turn`, `step`,
+`modelSha256`/`runtimeTag` when the run record is known, input/output/prompt/cache-read tokens,
+`wallMs`, `ttftMs`, `decodeTokensPerSecond`, `prefillTokensPerSecond`, and `costUsd: 0`. This is a
+side log, not a journal row: the session journal keeps its v4 parity, and a local route that is
+slower than the remote one is visible instead of discovered later.
+
+Fallback policy: local is a route, not a hard dependency. With `--fallback-remote`, `/health` is
+probed before each turn; an unhealthy sidecar sends that turn to the remote route (recorded as a
+`model/selection` row). Without the flag a failed probe fails the turn. A turn that has already
+produced tool calls is never replayed on another route.
+
+Safety rules:
+
+- The server binds `127.0.0.1` only; a non-loopback host/URL, a privileged port, and port `5363`
+  (the live DSH web port) are refused.
+- Downloads come from `huggingface.co`/`github.com` over HTTPS, and every artifact is verified
+  against its pinned SHA-256 before use; unpinned artifacts require an explicit `--allow-unpinned`
+  opt-in and still record the computed digest.
+- Every cache/log/model path is fenced against the live home (`$DSH_HOME`, `~/.dsh`,
+  `C:\Linhome\home`, `C:\Linhome`).
+- The child runs with a scrubbed environment: no `DEEPSEEK_*`/`DSH_*`/`LIN_*` or
+  token/secret/password/credential variable is inherited, and the local route reads no API key.
+- No provider request is made by `fetch`/`start`/`stop`/`status`/`test`: the only network calls are
+  the pinned artifact URLs. `test --prompt` is the one explicit model call.
+
+The CUDA variant is registry data for the January GPU
+(`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA. The
+launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change.
+
 ## What is not implemented in M1/M2/M3
 
 Deliberately out of this slice (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list and
@@ -552,6 +651,11 @@ go test ./internal/journal -run 'TestM2' -v
 
 # M3 UI-resume row/stream parity tests (pure Go, always run)
 go test ./internal/chat -run 'TestStreamRecords|TestFallbackTitle|TestInitialSessionState|TestBackfillStateEvents|TestCreatedSession|TestLegacyLinSession' -v
+
+# local-runtime owner tests (offline; the integration test builds its stand-in sidecar)
+go test ./internal/local -v
+go test ./internal/chat -run 'TestLocalRoute|TestHealthProbe|TestLocalTransport|TestHealthyLocal|TestTelemetryFailure' -v
+go test ./cmd/lin -run 'TestLocal|TestChatLocal|TestChatProviderLocal|TestChatFallback' -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -572,6 +676,18 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   effort), SSE translation (thinking signatures, text, tool call deltas, cache usage), and
   classified failures (HTTP error, event ordering, invalid JSON, truncated stream, provider
   error event, invalid tool arguments, empty response).
+- **local runtime (`internal/local`):** pinned registry values against the prototype, cache path
+  layout + live-home refusals, loopback URL/port guards (5363 and privileged ports refused),
+  resolver hop parsing and a redirected HEAD chain, resume download with a real `Range` request
+  and SHA-256 verification, digest-mismatch rejection, traversal-safe zip extraction, runtime
+  install from a cached zip, the exact `llama-server` argv, and the validated stop path (foreign
+  process, reused PID, missing record, happy path) with a fake inspector/killer. An integration
+  test builds a stand-in `llama-server.exe` at test time and drives the real spawn / `/health`
+  wait / PID record / Windows process-identity re-read / tree kill / port-free cycle.
+  `internal/chat` adds local-route telemetry and the fallback matrix (health fail with and without
+  `--fallback-remote`, healthy local, no silent replay after a mid-turn failure); `cmd/lin` covers
+  `lin local list|fetch --dry-run|start --dry-run|stop|status` and the keyless
+  `lin chat --provider local` CLI turn.
 - **tools:** workspace confinement (relative/absolute/symlink), read/write/edit, grep/glob,
   shell allowlist accept/deny matrix, an actual read-only PowerShell command round trip, and
   environment scrubbing of `DEEPSEEK_API_KEY`.
@@ -607,6 +723,9 @@ tools/lin/
   internal/chat/               agent loop, context assembly, history replay, sinks (JSON/plain),
                                session lifecycle and crash repair, M3 UI state rows + title +
                                packed assistant stream
+  internal/local/              pinned llama.cpp/GGUF registry, verified resume downloader,
+                               loopback server launcher/supervisor, PID records + validated stop,
+                               health probes, local turn telemetry
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
   vendor/github.com/klauspost/compress/zstd   vendored zstd

@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/linhome/lin/internal/chat"
 	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/local"
 )
 
 const chatUsage = `lin chat — M1 workshop chat (isolated home, v4 journal, DeepSeek Messages wire)
@@ -32,7 +35,8 @@ options:
   --model <id>          model id (default: deepseek-flash)
   --provider <id>       durable model route recorded in the journal: the shipped
                         web composition's DeepSeek route (default: deepseek-official;
-                        use deepseek-account for an account-signed-in shared home)
+                        use deepseek-account for an account-signed-in shared home, or
+                        "local" for the loopback llama.cpp runtime)
   --agent-preset <id>   header agentPreset recorded at creation (default: standard,
                         the shipped web composition's default preset)
   --permission-preset <name>
@@ -51,6 +55,18 @@ options:
                         https://api.deepseek.com/anthropic). A loopback URL
                         (127.0.0.1/localhost) addresses a local inference
                         server and needs no API key.
+  --local-cache-root <dir>
+                        local runtime state root for provenance and telemetry
+                        (default: $LIN_LOCAL_CACHE, else the repository cache)
+  --fallback-remote     when --provider local: probe /health before each turn and
+                        run that turn on the remote route if the local sidecar is
+                        unhealthy (needs DEEPSEEK_API_KEY; off by default: a
+                        failed health probe fails the turn). A turn that already
+                        produced tool calls is never replayed on another route.
+  --fallback-base-url <url>
+                        remote Messages root for --fallback-remote (default:
+                        $DEEPSEEK_BASE_URL, else the shipped DeepSeek endpoint)
+  --fallback-model <id> model id for --fallback-remote (default: deepseek-flash)
   --cache-control       send explicit prompt-cache breakpoints (off by default;
                         the endpoint caches the stable prefix server-side)
 
@@ -58,6 +74,16 @@ For a non-loopback endpoint the API key is read from the DEEPSEEK_API_KEY
 environment variable only; it is never written to the journal, the workspace,
 tool subprocesses, or logs. A loopback endpoint needs no key and receives no
 authorization header.
+
+The local runtime route (--provider local --base-url http://127.0.0.1:<port>)
+runs against a llama-server sidecar started by "lin local start". That turn
+records the route name "local-llama-cpp" plus the model digest/runtime tag from
+the sidecar's PID record, writes one telemetry line per model call (tokens,
+wall time, TTFT, tokens/s, costUsd 0) under <cache>/logs/local-turns.jsonl, and
+never sends a credential. With --fallback-remote, /health is probed before each
+turn and an unhealthy sidecar sends that turn to the remote route; without it a
+failed probe fails the turn. A turn that already produced tool calls is never
+replayed on another route.
 
 home safety: the workshop home must not overlap the live DSH home (DSH_HOME) or
 this line's live home (C:\Linhome\home). Tools are confined to the workspace and
@@ -88,6 +114,10 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		"max-tokens":        {kind: flagValue},
 		"effort":            {kind: flagValue},
 		"base-url":          {kind: flagValue},
+		"local-cache-root":  {kind: flagValue},
+		"fallback-remote":   {kind: flagBool},
+		"fallback-base-url": {kind: flagValue},
+		"fallback-model":    {kind: flagValue},
 		"cache-control":     {kind: flagBool},
 	})
 	if err != nil {
@@ -123,8 +153,19 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if baseURL == "" {
 		baseURL = chat.DefaultBaseURL
 	}
-	apiKey := os.Getenv("DEEPSEEK_API_KEY")
-	if strings.TrimSpace(apiKey) == "" && !gateway.IsLoopbackBaseURL(baseURL) {
+	provider := strings.TrimSpace(flags.values["provider"])
+	localRoute := strings.EqualFold(provider, "local") || strings.EqualFold(provider, local.LocalRouteName)
+	remoteAPIKey := os.Getenv("DEEPSEEK_API_KEY")
+	apiKey := remoteAPIKey
+	if localRoute {
+		if !gateway.IsLoopbackBaseURL(baseURL) {
+			return fail(exitUsage, fmt.Sprintf("--provider local needs a loopback --base-url (127.0.0.1 or localhost); got %q", baseURL))
+		}
+		// The local route is a process on this machine: it has no credential to
+		// send and the remote key must not be read for it.
+		apiKey = ""
+		provider = local.LocalRouteName
+	} else if strings.TrimSpace(apiKey) == "" && !gateway.IsLoopbackBaseURL(baseURL) {
 		return fail(exitUsage, "DEEPSEEK_API_KEY is not set; the workshop gateway only reads the key from that environment variable")
 	}
 	effort := flags.values["effort"]
@@ -155,7 +196,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Home:             home,
 		Workspace:        flags.values["workspace"],
 		Model:            flags.values["model"],
-		Provider:         flags.values["provider"],
+		Provider:         provider,
 		BaseURL:          baseURL,
 		APIKey:           apiKey,
 		Effort:           effort,
@@ -166,6 +207,62 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		PermissionPreset: flags.values["permission-preset"],
 		Title:            flags.values["title"],
 		CacheControl:     flags.bools["cache-control"],
+	}
+	if localRoute {
+		// Local telemetry and provenance: the journal records the runtime route
+		// name while the JSONL log carries the tokens/tok-s/TTFT numbers that a
+		// local turn can never express as a per-token price.
+		cacheRoot := strings.TrimSpace(flags.values["local-cache-root"])
+		if cacheRoot == "" {
+			cacheRoot = local.DefaultCacheRoot()
+		}
+		cache, cacheErr := local.NewCache(cacheRoot)
+		if cacheErr != nil {
+			return fail(classifyExitCode(cacheErr), cacheErr.Error())
+		}
+		provenance := local.LookupProvenance(cache, baseURL)
+		turnLog, turnLogErr := local.OpenTurnLog(cache)
+		if turnLogErr != nil {
+			return fail(classifyExitCode(turnLogErr), turnLogErr.Error())
+		}
+		config.Local = &chat.LocalTelemetry{
+			Recorder: turnLog,
+			Route:    local.LocalRouteName,
+			BaseURL:  strings.TrimRight(baseURL, "/"),
+		}
+		if provenance != nil {
+			config.Local.ModelSHA256 = provenance.ModelSHA256
+			config.Local.RuntimeTag = provenance.RuntimeTag
+		}
+		config.HealthCheck = func(ctx context.Context) error {
+			_, healthErr := local.ProbeHealth(ctx, &http.Client{Timeout: 2 * time.Second}, baseURL)
+			return healthErr
+		}
+	}
+	if flags.bools["fallback-remote"] {
+		if !localRoute {
+			return fail(exitUsage, "--fallback-remote requires --provider local")
+		}
+		if strings.TrimSpace(remoteAPIKey) == "" {
+			return fail(exitUsage, "--fallback-remote needs DEEPSEEK_API_KEY for the remote fallback route")
+		}
+		fallbackBaseURL := strings.TrimSpace(flags.values["fallback-base-url"])
+		if fallbackBaseURL == "" {
+			fallbackBaseURL = strings.TrimSpace(os.Getenv("DEEPSEEK_BASE_URL"))
+		}
+		if fallbackBaseURL == "" {
+			fallbackBaseURL = chat.DefaultBaseURL
+		}
+		fallbackModel := strings.TrimSpace(flags.values["fallback-model"])
+		if fallbackModel == "" {
+			fallbackModel = chat.DefaultModel
+		}
+		config.FallbackRemote = &chat.FallbackRoute{
+			Provider: chat.DefaultProvider,
+			Model:    fallbackModel,
+			BaseURL:  fallbackBaseURL,
+			APIKey:   remoteAPIKey,
+		}
 	}
 	if jsonMode {
 		config.Sink = chat.NewJSONSink(stdout)

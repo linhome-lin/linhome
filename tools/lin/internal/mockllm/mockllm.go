@@ -102,6 +102,16 @@ func (server *Server) Request(index int) RecordedRequest {
 }
 
 func (server *Server) handle(writer http.ResponseWriter, request *http.Request) {
+	// The local-route probes are answered out of band and never recorded as
+	// model calls: existing tests count only Messages requests.
+	switch request.URL.Path {
+	case "/health":
+		writeJSONResponse(writer, http.StatusOK, `{"status":"ok"}`)
+		return
+	case "/v1/models":
+		writeJSONResponse(writer, http.StatusOK, `{"object":"list","data":[{"id":"local-model","object":"model"}]}`)
+		return
+	}
 	body, _ := io.ReadAll(request.Body)
 	recorded := RecordedRequest{
 		Path:   request.URL.Path,
@@ -124,6 +134,13 @@ func (server *Server) handle(writer http.ResponseWriter, request *http.Request) 
 	writer.Header().Set("content-type", "text/event-stream")
 	writer.WriteHeader(response.Status)
 	_, _ = io.WriteString(writer, response.Body)
+}
+
+// writeJSONResponse answers a non-Messages probe.
+func writeJSONResponse(writer http.ResponseWriter, status int, body string) {
+	writer.Header().Set("content-type", "application/json")
+	writer.WriteHeader(status)
+	_, _ = io.WriteString(writer, body)
 }
 
 // sseEvent renders one Server-Sent Event.

@@ -1,11 +1,12 @@
 # Local runtime for Linhome's own brains
 
-Status: research and prototype for the local-runtime block, on branch `lin/local-runtime`
-(base `lin/m4-web-drill` @ `e7294d98`). The executable prototype is
-[`tools/local-runtime/`](../tools/local-runtime/README.md), with one Go seam change in
-[`tools/lin`](../tools/lin/README.md) that lets a loopback Messages endpoint run without an API
-key. Evidence below was produced on 2026-12-13 on the desktop described in section 2, with no
-live provider spend and with the live home and the live DSH web port untouched.
+Status: research and prototype for the local-runtime block, starting on branch `lin/local-runtime`
+(base `lin/m4-web-drill` @ `e7294d98`) and owned in Go on branch `lin/local-go`. The executable
+prototype is [`tools/local-runtime/`](../tools/local-runtime/README.md); the production owner is
+[`tools/lin/internal/local`](../tools/lin/README.md) with `lin local
+list|fetch|start|stop|status|test` and the `lin chat --provider local` route. Evidence below was
+produced on 2026-12-13 on the desktop described in section 2, with no live provider spend and with
+the live home and the live DSH web port untouched.
 
 ## 0. TL;DR
 
@@ -156,7 +157,7 @@ lin chat (Go)                                   llama-server (external, killable
           +------------- Anthropic Messages SSE ---------+
                           (same wire as the remote route)
 
-Go supervisor (to build in tools/lin)            cache (gitignored)
+Go supervisor (tools/lin/internal/local)         cache (gitignored)
   registry  -> pinned model specs                 .cache/models/<repo>/<file>.gguf
   fetcher   -> HF resolve + sha256 + resume      .cache/runtime/<tag>-<variant>/
   launcher  -> argv, port, PID record, health    .cache/run/<pid>.json
@@ -182,35 +183,54 @@ The supervisor contract the prototype validates:
 
 ## 6. Go-side design
 
-The prototype implements the control plane in PowerShell so it can be exercised without a build;
-the production owner is Go next to `lin`. The intended shape:
+The prototype implemented the control plane in PowerShell so it could be exercised without a
+build; `lin/local-go` lands the Go owner of the same contract. The package (tool version `0.4.0`,
+standard library plus the vendored zstd) is:
 
 ```text
-internal/local/
-  registry.go   ModelSpec{ID, Repo, File, Revision, Size, SHA256, Quant, Family, ParamsB, CtxHint}
-  cache.go      Root(), ModelPath(spec), RuntimeDir(tag, variant), Verify(path, spec)
-  fetch.go      Resolve(ctx, repo, file, revision) -> size/sha256/commit (HEAD resolve)
-                Fetch(ctx, spec, progress) -> resume + streaming SHA-256 + atomic rename
-  server.go     Server{Exe, Model, Host, Port, Ctx, Threads, GPULayers, LogDir}
-                Args() []string; Start(); WaitHealthy(ctx); Stop(ctx); PIDRecord()
-  supervisor.go state: stopped -> starting -> ready -> unhealthy -> restarting -> failed
-                health tick, crash backoff, log tail on failure, port re-allocation
+tools/lin/internal/local/
+  registry.go    pinned ModelSpec/RuntimeVariant registry + all path/argv constants
+  cache.go       cache layout, DefaultCacheRoot, SafePath live-home fence
+  guards.go      loopback URL/host/port guards, free-port allocation, child env scrub
+  resolve.go     Hugging Face HEAD redirect-chain parser (size/ETag/commit)
+  download.go    resume download, streaming SHA-256, verify-before-atomic-rename, progress
+  verify.go      file verification and traversal-safe zip extraction
+  runtime.go     pinned llama-server install + runtime-record.json
+  records.go     PID records (latest.json + one per start), base-URL lookup
+  server.go      BuildStartPlan/NewServer/Start/WaitHealthy/Stop, StopRecorded, status
+  process*.go    platform process identity (start time, image, command line) + tree kill
+  health.go      /health, /v1/models, explicit one-prompt probe
+  telemetry.go   local turn JSONL (tokens, wall, TTFT, tok/s, costUsd 0) + provenance
 ```
 
-Provider configuration in `lin`: the existing `--base-url` flag is the whole local route -
-`lin chat --base-url http://127.0.0.1:<port> --model <id>`. The prototype change in
-[`internal/gateway/client.go`](../tools/lin/internal/gateway/client.go) makes the credential rule
-match the topology: an empty API key is accepted only for a loopback base URL, and a loopback
-request carries no authorization header at all. Remote endpoints still require
-`DEEPSEEK_API_KEY`. Tests cover the loopback parser, the anonymous remote refusal, the absent
-authorization header, and a keyless end-to-end CLI turn.
+The launcher is deliberately a supervisor in the prototype's sense, but not a daemon: `lin local
+start` starts one child, writes the PID record, waits for `/health`, and exits, so the stopped
+parent cannot hold a handle that hides the child's death. `lin local stop` re-opens the recorded
+PID and re-validates command line, executable image, and start time before the kill; a terminated
+process is detected with `GetExitCodeProcess`, not by the fact that `OpenProcess` succeeded.
 
-Model selection per turn: the provider route and model id are recorded in the session header and
-its `model/selection` state, exactly as the remote route is. A local turn should record a route
-name such as `local-llama-cpp` plus the model SHA-256 so the journal says unambiguously which
-weights produced the text. Because `llama-server` ignores the OpenAI-style model string, the
-selection that matters is the process the supervisor started; the gateway's `model` field is
-cosmetic on the local route and must not be trusted as provenance.
+Provider configuration in `lin` is the first-class `--provider local` route:
+
+```powershell
+lin local start --model smoke                     # prints BASE_URL and the stop command
+lin chat --provider local --base-url http://127.0.0.1:<port> --model qwen2.5-0.5b "task"
+```
+
+`--provider local` requires a loopback `--base-url`, sends no credential, and does not read
+`DEEPSEEK_API_KEY`; `--fallback-remote` (opt-in) adds the remote route for an unhealthy sidecar.
+The gateway rule stays as the prototype change in
+[`internal/gateway/client.go`](../tools/lin/internal/gateway/client.go): an empty API key is
+accepted only for a loopback base URL, a loopback request carries no authorization header, and
+remote endpoints still require a key. Tests cover the loopback parser, the anonymous remote
+refusal, the absent authorization header, a keyless end-to-end CLI turn, the local route itself,
+and the fallback matrix.
+
+Model selection per turn: the local turn records the route name `local-llama-cpp` in the session
+header, `request/context`, `model/selection`, and the assistant message source, exactly like the
+remote route. The actual weights are identified by the sidecar's PID record: `lin chat --provider
+local` looks up the newest record for its base URL and carries its `modelPath`/`modelSha256` plus
+`runtimeTag` into the turn telemetry. Because `llama-server` ignores the OpenAI-style model string,
+the journal's `model` field is cosmetic on the local route and is not trusted as provenance.
 
 Prompts and templates: keep the shipped `lin` system prompt and tool schemas for comparability,
 but budget the context. Measured agent prompts are ~1.4 K tokens (identity + workshop
@@ -221,28 +241,35 @@ planned GPU, cap `--max-tokens` well below the context, and count tokens through
 `--jinja` on, and pin a model whose template supports tool calls if the agent loop matters (the
 measured 1.5B Qwen2.5 template does).
 
-Context limits: the supervisor reads `/props` for the server's `n_ctx` and treats
-`prompt + max_tokens <= n_ctx - reserve` as a hard precondition. When the transcript exceeds it,
-the existing context assembler trims oldest tool results first (the same policy the remote route
-uses), and only then fails the turn. A local model must never be sent a request the server will
-truncate silently: truncation in the middle of a tool result is a correctness bug, not a
-performance hit.
+Context limits (designed, still open in `lin/local-go`): the supervisor should read `/props` for
+the server's `n_ctx` and treat `prompt + max_tokens <= n_ctx - reserve` as a hard precondition, and
+count tokens through `POST /v1/messages/count_tokens` before sending. When the transcript exceeds
+the limit, the existing context assembler trims oldest tool results first (the same policy the
+remote route uses), and only then fails the turn. A local model must never be sent a request the
+server will truncate silently: truncation in the middle of a tool result is a correctness bug,
+not a performance hit. The launcher already fixes the context size per start (`-c 8192` default)
+and records it in the PID record.
 
-Failure fallback: local is a route, not a hard dependency. The order is (1) local primary when
-healthy, (2) remote route when the local health probe fails before the turn starts, (3) fail the
-turn with a classified error. A turn that has already produced tool calls is never silently
-replayed on another route; the journal records the failure and the next turn may fall back.
-`lin` already classifies transport, HTTP, and stream failures, so the fallback decision uses those
-codes rather than string matching.
+Failure fallback (implemented): local is a route, not a hard dependency. With
+`--fallback-remote`, `lin` probes `/health` with a two-second budget before each turn: a healthy
+sidecar runs the turn locally, an unhealthy one sends that turn to the remote route and appends a
+durable `model/selection` row naming the remote route. Without the flag, a failed probe fails the
+turn before any turn event is written (classified transport error). A turn that has already
+produced tool calls is never silently replayed on another route; the journal records the failure
+and the next turn may fall back. The decision uses the gateway's classified errors and the
+health probe, not string matching.
 
-Cost and latency logging: local inference has no per-token price, so the journal records
-`costUsd: 0` and the useful numbers instead: prompt tokens from `usage.input_tokens`, completion
-tokens from `usage.output_tokens`, cached prefix tokens (llama.cpp reports cache reads on later
-turns - 1,471 of 1,425 prompt tokens in the measured agent turn), wall time per model call, and
-server-side prefill/decode tokens per second read from the streaming `message_delta.timings`
-object (measured `prompt_per_second` / `predicted_per_second`) or parsed from the server log. A
-local route that is slower than the remote one should be visible in the journal, not discovered
-later.
+Cost and latency logging (implemented): local inference has no per-token price, so each local
+model call appends one line to `<cache>/logs/local-turns.jsonl` with `costUsd: 0` and the useful
+numbers: prompt tokens from `usage.input_tokens` plus cache reads/writes, completion tokens from
+`usage.output_tokens`, cached prefix tokens (llama.cpp reports cache reads on later turns - 1,471
+of 1,425 prompt tokens in the measured agent turn), wall time per model call, TTFT measured at the
+first content delta, and client-side decode/prefill tokens per second. The line also carries the
+session/turn/step, the route name, the model SHA-256 and runtime tag from the PID record, and the
+base URL. It is a side log rather than a journal row so the v4 session parity is unchanged; a
+local route that is slower than the remote one is visible instead of discovered later. Reading
+server-side `message_delta.timings` (`prompt_per_second` / `predicted_per_second`) instead of
+timing calls client-side is still open.
 
 ## 7. Model matrix and quantization
 
@@ -353,25 +380,41 @@ so it can be replaced (llama.cpp, a Rust engine, a future in-house kernel) witho
 
 ## 11. Boundaries and next step
 
-Not run or not built in this block, stated so the claim stays checkable: the CUDA path was not
-installed (no GPU is present); no 7B+ model was measured on CPU; the model matrix rows other
-than the two Qwen2.5 models are projections; the Go supervisor package (`internal/local`) is
-designed here but the executable control plane this branch actually ships is the PowerShell
-prototype; and no `dsh`/`lin` session was resumed across a runtime restart as part of this run.
+Landed by `lin/local-go` (checkable in the tree, not just designed): `internal/local` as the Go
+owner of the contract the prototype proved - pinned registry, verified resume downloader,
+traversal-safe runtime install, `BuildStartPlan`/`Start`/`WaitHealthy`/`Stop`, PID records,
+loopback guards, and the local turn telemetry - plus `lin local list|fetch|start|stop|status|test`,
+`lin chat --provider local`, and the opt-in `--fallback-remote` policy. Coverage is offline unit
+and integration tests (the integration test builds a stand-in sidecar and drives the real
+process-identity/kill path) and a CLI turn against a mocked loopback endpoint.
+
+Also run on 2026-12-13, with no network download and no provider spend: the Go owner was pointed
+at a copy of the prototype's already-verified cache (Qwen2.5-0.5B GGUF + `b13171` CPU build copied
+to a temp root, not the live home) and `lin local fetch --offline` re-verified the model SHA-256
+`74a4da8c...73d7a9db` and the runtime zip SHA-256 `5d91f747...2525fbef`. A real CPU smoke followed:
+`lin local start` reached `/health`, `lin local test --prompt` answered `LOCAL_GO_OK` (36 in /
+4 out), a keyless `lin chat --provider local --effort off` turn completed in 2.9 s and wrote a
+valid v4 journal (14 events) plus the telemetry line
+`{"route":"local-llama-cpp","modelSha256":"74a4da8c...","runtimeTag":"b13171","inputTokens":1466,"outputTokens":2,"wallMs":2893,"ttftMs":2874,"decodeTokensPerSecond":105.2,"prefillTokensPerSecond":510.0,"costUsd":0}`,
+and `lin local stop` killed the recorded PID and verified the port free.
+
+Not run in this slice, stated so the claim stays checkable: the CUDA path was not installed (no
+GPU is present) and the CUDA variant is registry data only; no 7B+ model was measured on CPU; the
+model matrix rows other than the two Qwen2.5 models are projections; `fetch` was not driven
+against Hugging Face in this slice (the prototype's verified artifacts were reused offline); the
+`/props` context budget, `count_tokens` preflight, and server-side `message_delta.timings` reads
+from section 6 remain open; and no `dsh`/`lin` session was resumed across a runtime restart.
 
 Next step, in order:
 
-1. Land `internal/local` as the Go owner of the same contract the prototype proves (registry,
-   fetch+verify, `Args`/`Start`/`WaitHealthy`/`Stop`, PID record), with unit tests that do not
-   need the network or a real model; wire `lin local fetch|start|status|stop` to it.
-2. Add a local route to the `lin` gateway configuration (`--provider local-llama-cpp`) with the
-   model SHA-256 and runtime tag written into the session, and implement the local/remote
-   fallback policy in section 6.
-3. When the January GPU arrives, install the pinned CUDA build (`llama-b13171-bin-win-cuda-12.4-x64.zip`
+1. Close the section 6 context items: read `/props` after start, count tokens through
+   `POST /v1/messages/count_tokens`, trim oldest tool results before failing, and parse
+   `message_delta.timings` into the telemetry line instead of client-side timing.
+2. When the January GPU arrives, install the pinned CUDA build (`llama-b13171-bin-win-cuda-12.4-x64.zip`
    plus `cudart-llama-bin-win-cuda-12.4-x64.zip` from the same release), start with `-ngl 99`,
    and re-run the model matrix with 8B Q5 and 14B Q4 to replace the projections here with
    measurements.
-4. Only then decide which model family is the line's first local brain; the runtime block is
+3. Only then decide which model family is the line's first local brain; the runtime block is
    not the decision about which weights deserve the line.
 
 ## Sources

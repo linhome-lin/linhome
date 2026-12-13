@@ -8,6 +8,11 @@ already speaks the Anthropic Messages wire, and current `llama-server` serves th
 API key. The architecture, survey, model matrix, and measured performance are in
 [`docs/LOCAL-RUNTIME.md`](../../docs/LOCAL-RUNTIME.md); this file is the operator's manual.
 
+The production owner of the same contract is [`tools/lin/internal/local`](../lin/README.md),
+exposed as `lin local list|fetch|start|stop|status|test` on branch `lin/local-go`. This PowerShell
+prototype remains the reference implementation and the evidence harness; the two share the cache
+layout and the pinned identities, so either can verify the other's downloads.
+
 The prototype never touches the live home (`C:\Linhome\home`, `$DSH_HOME`) and never uses a
 provider credential: it writes only under `.cache/` and a throwaway `lin` workshop home, binds
 only loopback, and refuses port 5363 (the live DSH web port).

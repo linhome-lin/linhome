@@ -37,6 +37,18 @@ func Refusalf(format string, args ...any) error {
 	return refusef(format, args...)
 }
 
+// Usagef builds a usage / invalid-input error (CLI exit code 2) for callers
+// outside this package, e.g. the local-runtime guards.
+func Usagef(format string, args ...any) error {
+	return usagef(format, args...)
+}
+
+// Dataf builds a verification / data-integrity error (CLI exit code 3) for
+// callers outside this package, e.g. artifact digest mismatches.
+func Dataf(format string, args ...any) error {
+	return dataf(format, args...)
+}
+
 // IsUsage reports whether err is a usage / invalid-input error.
 func IsUsage(err error) bool {
 	_, ok := err.(*UsageError)

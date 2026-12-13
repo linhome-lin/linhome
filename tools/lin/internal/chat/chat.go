@@ -20,6 +20,7 @@ import (
 
 	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/local"
 	"github.com/linhome/lin/internal/tools"
 )
 
@@ -75,9 +76,40 @@ type Config struct {
 	// CacheControl asks the gateway for explicit client-side prompt-cache
 	// breakpoints (off by default; the endpoint caches the prefix server-side).
 	CacheControl bool
+	// HealthCheck probes the configured route before every turn. Nil skips the
+	// probe (a remote route needs none); the local route passes a short-budget
+	// /health probe so an unhealthy sidecar fails or falls back before any turn
+	// event is written.
+	HealthCheck func(ctx context.Context) error
+	// FallbackRemote is the remote route a turn moves to when HealthCheck fails.
+	// Nil means the turn fails instead: there is no silent fallback by default,
+	// and a turn that already produced tool calls is never replayed elsewhere.
+	FallbackRemote *FallbackRoute
+	// Local receives one telemetry entry per local model call (tokens, wall
+	// time, TTFT, tokens per second, costUsd 0). Nil disables local telemetry;
+	// it is only written while the local route is active.
+	Local *LocalTelemetry
 	// Out and ErrOut are used by the default plain sink and diagnostics.
 	Out    io.Writer
 	ErrOut io.Writer
+}
+
+// FallbackRoute is the remote route selected when the local health probe fails.
+type FallbackRoute struct {
+	Provider   string
+	Model      string
+	BaseURL    string
+	APIKey     string
+	AuthHeader string
+}
+
+// LocalTelemetry describes the local route's provenance and telemetry sink.
+type LocalTelemetry struct {
+	Recorder    local.TurnRecorder
+	Route       string
+	ModelSHA256 string
+	RuntimeTag  string
+	BaseURL     string
 }
 
 // Outcome is one completed or failed turn.
@@ -94,12 +126,24 @@ type Outcome struct {
 type Runner struct {
 	config       Config
 	writer       *journal.Writer
-	client       *gateway.Client
+	primary      modelRoute
+	fallback     *modelRoute
+	route        modelRoute
 	tools        *tools.Registry
 	sink         Sink
 	systemPrompt string
 	state        *sessionState
 	closed       bool
+}
+
+// modelRoute is the model endpoint the current turn talks to. A runner starts
+// on the primary route and may move to the fallback route at a turn boundary;
+// the switch is recorded as a durable model/selection row.
+type modelRoute struct {
+	provider string
+	model    string
+	client   *gateway.Client
+	local    bool
 }
 
 // New opens or creates the workshop session and prepares the runner. It
@@ -142,6 +186,31 @@ func New(config Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
+	primary := modelRoute{
+		provider: normalized.Provider,
+		model:    normalized.Model,
+		client:   client,
+		local:    isLocalRoute(normalized.Provider),
+	}
+	var fallback *modelRoute
+	if normalized.FallbackRemote != nil {
+		remote := *normalized.FallbackRemote
+		if strings.TrimSpace(remote.Provider) == "" {
+			remote.Provider = DefaultProvider
+		}
+		if strings.TrimSpace(remote.Model) == "" {
+			remote.Model = DefaultModel
+		}
+		fallbackClient, err := gateway.New(gateway.Config{
+			BaseURL:    remote.BaseURL,
+			APIKey:     remote.APIKey,
+			AuthHeader: remote.AuthHeader,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("chat: fallback route: %w", err)
+		}
+		fallback = &modelRoute{provider: remote.Provider, model: remote.Model, client: fallbackClient}
+	}
 	writer, created, err := openOrCreateSession(normalized)
 	if err != nil {
 		return nil, err
@@ -162,7 +231,9 @@ func New(config Config) (*Runner, error) {
 	runner := &Runner{
 		config:       normalized,
 		writer:       writer,
-		client:       client,
+		primary:      primary,
+		fallback:     fallback,
+		route:        primary,
 		tools:        registry,
 		sink:         sink,
 		systemPrompt: buildSystemPrompt(normalized.Home, registry.Workspace(), normalized.Model),
@@ -211,6 +282,18 @@ func normalizeConfig(config Config) (Config, error) {
 	}
 	if config.Model == "" {
 		config.Model = DefaultModel
+	}
+	if config.Local != nil {
+		clone := *config.Local
+		if strings.TrimSpace(clone.Route) == "" {
+			clone.Route = local.LocalRouteName
+		}
+		config.Local = &clone
+		if strings.TrimSpace(config.Provider) == "" || strings.EqualFold(strings.TrimSpace(config.Provider), "local") {
+			config.Provider = local.LocalRouteName
+		}
+	} else if strings.EqualFold(strings.TrimSpace(config.Provider), "local") {
+		config.Provider = local.LocalRouteName
 	}
 	if config.Provider == "" {
 		config.Provider = DefaultProvider
@@ -417,6 +500,54 @@ func (runner *Runner) backfillUIState(config Config) error {
 	return nil
 }
 
+// isLocalRoute reports whether a provider route name selects the local runtime.
+func isLocalRoute(provider string) bool {
+	trimmed := strings.TrimSpace(provider)
+	return strings.EqualFold(trimmed, local.LocalRouteName) || strings.EqualFold(trimmed, "local")
+}
+
+// selectRoute runs the pre-turn health probe and moves between the primary and
+// fallback routes. Without a HealthCheck it is a no-op (the remote default). A
+// failed probe without a fallback route fails the turn before it starts; with a
+// fallback route the turn runs remotely. The switch happens only at a turn
+// boundary, so a turn that already produced tool calls is never replayed.
+func (runner *Runner) selectRoute(ctx context.Context) error {
+	check := runner.config.HealthCheck
+	if check == nil {
+		return nil
+	}
+	probeErr := check(ctx)
+	if probeErr == nil {
+		return runner.switchRoute(runner.primary)
+	}
+	if runner.fallback == nil {
+		return &gateway.Error{
+			Code:    gateway.CodeTransport,
+			Message: fmt.Sprintf("local route %s is not healthy: %v", runner.primary.provider, probeErr),
+			Cause:   probeErr,
+		}
+	}
+	return runner.switchRoute(*runner.fallback)
+}
+
+// switchRoute moves the runner onto target, recording the durable
+// model/selection row the web UI reads when the route actually changes.
+func (runner *Runner) switchRoute(target modelRoute) error {
+	if runner.route.provider == target.provider && runner.route.model == target.model {
+		runner.route = target
+		return nil
+	}
+	if _, err := runner.append(journal.Event{Type: "model/selection", Data: modelSelectionData{
+		Provider:        target.provider,
+		Model:           target.model,
+		ReasoningEffort: runner.config.Effort,
+	}}); err != nil {
+		return err
+	}
+	runner.route = target
+	return nil
+}
+
 // RunTurn runs one user turn: the agent loop until the model stops asking for
 // tools, a terminal failure, or the step bound. Every durable event is written
 // before the corresponding projection event.
@@ -430,6 +561,16 @@ func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
 	text := strings.TrimSpace(userText)
 	if text == "" {
 		return Outcome{SessionID: runner.SessionID(), Err: errors.New("empty task")}
+	}
+	// A pre-turn health probe decides local versus fallback before any turn
+	// event is written. A turn that has already produced tool calls is never
+	// replayed on another route: this switch happens only at the turn boundary.
+	if err := runner.selectRoute(ctx); err != nil {
+		reason := failureReason(err)
+		if runner.sink != nil {
+			runner.sink.Error(err.Error())
+		}
+		return Outcome{SessionID: runner.SessionID(), Reason: reason, Err: err}
 	}
 	turn := runner.state.nextTurn
 	runner.state.nextTurn++
@@ -458,11 +599,11 @@ func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
 			return runner.journalFailure(err)
 		}
 		context := requestContextData{
-			Provider:      runner.config.Provider,
-			Model:         runner.config.Model,
+			Provider:      runner.route.provider,
+			Model:         runner.route.model,
 			ContextWindow: defaultContextWindow,
 		}
-		if update := systemPromptUpdateFor(runner.config.Provider, runner.config.Model); update != "" {
+		if update := systemPromptUpdateFor(runner.route.provider, runner.route.model); update != "" {
 			context.SystemPromptUpdate = update
 		}
 		if _, err := runner.append(journal.Event{
@@ -471,7 +612,7 @@ func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
 		}); err != nil {
 			return runner.journalFailure(err)
 		}
-		streamed, err := runner.callModel(ctx)
+		streamed, err := runner.callModel(ctx, turn, step)
 		if err != nil {
 			if _, closeErr := runner.append(journal.Event{Type: "step/end", Data: stepData{Turn: turn, Step: step}}); closeErr != nil {
 				return runner.journalFailure(closeErr)
@@ -611,16 +752,19 @@ func (runner *Runner) appendTurnInput(turn, step int, userText string) error {
 
 // streamed is one settled model call.
 type streamedCall struct {
-	result *gateway.Result
-	chunks []gateway.StreamChunk
-	times  []int64
+	result     *gateway.Result
+	chunks     []gateway.StreamChunk
+	times      []int64
+	started    time.Time
+	firstDelta time.Time
+	wall       time.Duration
 }
 
 // callModel posts one request and records its neutral stream for the durable
-// compact stream record.
-func (runner *Runner) callModel(ctx context.Context) (*streamedCall, error) {
+// compact stream record and, on the local route, the latency/cost telemetry.
+func (runner *Runner) callModel(ctx context.Context, turn, step int) (*streamedCall, error) {
 	request := gateway.Request{
-		Model:        runner.config.Model,
+		Model:        runner.route.model,
 		System:       runner.systemPrompt,
 		Messages:     mergeWireMessages(runner.state.messages),
 		Tools:        runner.toolSchemas(),
@@ -629,19 +773,94 @@ func (runner *Runner) callModel(ctx context.Context) (*streamedCall, error) {
 		CacheControl: runner.config.CacheControl,
 	}
 	started := time.Now()
-	call := &streamedCall{}
-	result, err := runner.client.Stream(ctx, request, func(chunk gateway.StreamChunk) error {
+	call := &streamedCall{started: started}
+	result, err := runner.route.client.Stream(ctx, request, func(chunk gateway.StreamChunk) error {
 		call.chunks = append(call.chunks, chunk)
 		// The durable compact stream records absolute epoch milliseconds, like
 		// the app's timed chunks; the gateway callback supplies relative timing.
-		call.times = append(call.times, started.UnixMilli()+relativeMillis(started))
+		at := started.UnixMilli() + relativeMillis(started)
+		call.times = append(call.times, at)
+		if call.firstDelta.IsZero() && isContentDelta(chunk.Type) {
+			call.firstDelta = time.UnixMilli(at)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	call.result = result
+	call.wall = time.Since(started)
+	runner.recordLocalTurn(turn, step, call)
 	return call, nil
+}
+
+// isContentDelta reports whether a neutral stream chunk carries model output
+// (the TTFT boundary).
+func isContentDelta(chunkType string) bool {
+	switch chunkType {
+	case "text-delta", "reasoning-delta", "tool-call-delta":
+		return true
+	}
+	return false
+}
+
+// recordLocalTurn appends one local telemetry entry for a settled model call.
+// Local inference has no per-token price, so costUsd is always zero and the
+// useful numbers are tokens, wall time, TTFT, and tokens per second. A
+// telemetry failure is reported to the sink and never fails the turn.
+func (runner *Runner) recordLocalTurn(turn, step int, call *streamedCall) {
+	telemetry := runner.config.Local
+	if telemetry == nil || telemetry.Recorder == nil || !runner.route.local || call.result == nil {
+		return
+	}
+	entry := local.TurnEntry{
+		AtUTC:        call.started.UTC().Format(time.RFC3339Nano),
+		SessionID:    runner.SessionID(),
+		Turn:         turn,
+		Step:         step,
+		Route:        telemetry.Route,
+		Model:        runner.route.model,
+		ModelSHA256:  telemetry.ModelSHA256,
+		RuntimeTag:   telemetry.RuntimeTag,
+		BaseURL:      telemetry.BaseURL,
+		InputTokens:  call.result.Usage.InputTokens,
+		OutputTokens: call.result.Usage.OutputTokens,
+		WallMillis:   call.wall.Milliseconds(),
+		CostUSD:      0,
+	}
+	if entry.Route == "" {
+		entry.Route = local.LocalRouteName
+	}
+	if entry.BaseURL == "" {
+		entry.BaseURL = runner.route.client.BaseURL()
+	}
+	entry.CacheReadTokens = intValue(call.result.Usage.CacheReadTokens)
+	entry.PromptTokens = entry.InputTokens + entry.CacheReadTokens + intValue(call.result.Usage.CacheWriteTokens)
+	ttft := call.wall
+	if !call.firstDelta.IsZero() {
+		ttft = call.firstDelta.Sub(call.started)
+		if ttft < 0 {
+			ttft = 0
+		}
+	}
+	entry.TTFTMillis = ttft.Milliseconds()
+	if decode := call.wall - ttft; entry.OutputTokens > 0 && decode > 0 {
+		entry.DecodeTPS = float64(entry.OutputTokens) / decode.Seconds()
+	}
+	if ttft > 0 && entry.PromptTokens > 0 {
+		entry.PrefillTPS = float64(entry.PromptTokens) / ttft.Seconds()
+	}
+	if err := telemetry.Recorder.Record(entry); err != nil && runner.sink != nil {
+		runner.sink.Error("local telemetry: " + err.Error())
+	}
+}
+
+// intValue dereferences an optional token count.
+func intValue(value *int) int {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 // assistantMessageData builds the durable assistant/message payload, including
@@ -655,8 +874,8 @@ func (runner *Runner) assistantMessageData(turn, step int, call *streamedCall) a
 			Content: assistantContent(call.result.Blocks),
 			Source: messageSource{
 				Kind:        "model",
-				Provider:    runner.config.Provider,
-				Model:       runner.config.Model,
+				Provider:    runner.route.provider,
+				Model:       runner.route.model,
 				ReplayState: call.result.ReplayState,
 			},
 			ID: modelMessageID(runner.SessionID(), runner.writer.NextSeq()),
@@ -743,8 +962,8 @@ func (runner *Runner) headerData(turn, step int) requestHeaderData {
 		reason = "initial"
 	}
 	header := headerEpoch{Config: requestConfig{
-		Provider:        runner.config.Provider,
-		Model:           runner.config.Model,
+		Provider:        runner.route.provider,
+		Model:           runner.route.model,
 		ReasoningEffort: runner.config.Effort,
 		MaxTokens:       runner.config.MaxTokens,
 	}}
