@@ -13,6 +13,10 @@
 #   lease    cross-process write-lease contention in both directions between the
 #            shipped DSH lease and the Go writer (two processes, kernel object),
 #            plus the `lin` gate (gofmt/vet/test).
+#   ui       (M3) a fresh `lin chat` session is opened through the shipped
+#            session-data/projection/title read path the DSH web
+#            session-controller sits on (tools/m3/dsh-session-controller.mjs),
+#            and a real DSH journal is resumed by lin and read back (regression).
 #
 # Safety: the live home is only ever READ to pick a journal to copy; every write
 # happens under a temp work root. No model API is called: `linmock` serves the
@@ -22,6 +26,7 @@
 # Usage:
 #   pwsh -File tools/m2/run-m2-acceptance.ps1              # all drills
 #   pwsh -File tools/m2/run-m2-acceptance.ps1 -Only reader # one drill
+#   pwsh -File tools/m2/run-m2-acceptance.ps1 -Only m3     # ui + reverse + gate
 #   pwsh -File tools/m2/run-m2-acceptance.ps1 -KeepArtifacts -WorkRoot D:\m2-run
 #
 # Exit 0 only when every requested check passed.
@@ -33,7 +38,7 @@ param(
     [string]$NodePath = $env:LINHOME_NODE,
     [string]$LiveSessions = 'C:\Linhome\home\sessions',
     [string]$ReverseJournal = '',
-    [ValidateSet('all', 'reader', 'reverse', 'lease', 'gate')]
+    [ValidateSet('all', 'reader', 'reverse', 'lease', 'gate', 'ui', 'm3')]
     [string]$Only = 'all',
     [switch]$KeepArtifacts
 )
@@ -44,6 +49,7 @@ $ProgressPreference = 'SilentlyContinue'
 $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $script:LinDir = Join-Path $script:RepoRoot 'tools\lin'
 $script:M2Dir = $PSScriptRoot
+$script:M3Dir = Join-Path $script:RepoRoot 'tools\m3'
 $script:Log = [System.Text.StringBuilder]::new()
 $script:Mocks = @()
 $script:Checks = @()
@@ -299,6 +305,70 @@ function Invoke-ReverseDrill {
     Check "DSH reader read every mixed event ($eventsAfter)" ([long]$result.eventCount -eq [long]$eventsAfter) "eventCount=$($result.eventCount)"
 }
 
+function Get-ResultJSON([string]$Output) {
+    $line = ($Output -split "`r?`n" | Where-Object { $_ -like 'RESULT_JSON=*' } | Select-Object -First 1)
+    if (-not $line) { return $null }
+    return $line.Substring('RESULT_JSON='.Length) | ConvertFrom-Json
+}
+
+# Invoke-UiDrill is the M3 drill: a session written by `lin chat` is opened
+# through the shipped DSH read path the web session-controller sits on
+# (tools/m3/dsh-session-controller.mjs: persistence list, session-data cold open,
+# checkSessionLog/validateSessionLog, projection registry + shipped projection
+# definitions, foldSessionTitle, readColdSessionLog, expandAssistantStream).
+# No web server, no profile, no model call.
+function Invoke-UiDrill {
+    Step 'ui (M3): lin session read by the shipped session-controller seam'
+    $homeDir = Join-Path $WorkRoot 'ui\workshop-home'
+    $mock = Start-LinMock 'tool-then-text'
+    try {
+        $chat = Invoke-Lin @(
+            'chat', '--headless', '--json', '--home', $homeDir, '--base-url', $mock.Url,
+            '--session-id', 'session-m3-ui', '--max-turns', '4',
+            'Run the read-only shell smoke marker and report it.'
+        ) 'lin chat (M3 UI direction)'
+        Check 'lin chat turn completed (exit 0)' ($chat.ExitCode -eq 0)
+        Assert-Contains 'lin projection carries the shell marker' $chat.Output 'LIN_M2_MARKER'
+    } finally {
+        Stop-AllMocks
+    }
+    $journal = @(Get-JournalFiles (Join-Path $homeDir 'sessions')) | Select-Object -First 1
+    Check 'lin wrote a v4 journal' ($null -ne $journal)
+    $verify = Invoke-Lin @('journal', 'verify', $journal.FullName, '--require-complete') 'lin journal verify (M3 UI session)'
+    Check 'lin journal verify --require-complete (M3 UI session)' ($verify.ExitCode -eq 0)
+    $inspect = Invoke-Lin @('journal', 'inspect', $journal.FullName, '--json') 'lin journal inspect (M3 header)'
+    Check 'lin journal inspect exits 0' ($inspect.ExitCode -eq 0)
+    $inspected = $inspect.Output | ConvertFrom-Json
+    Check 'lin header records the shipped web default agentPreset (standard)' ($inspected.header.agentPreset -eq 'standard') "agentPreset=$($inspected.header.agentPreset)"
+
+    # Copy only: the shipped reader/writer modules are imported read-only over a
+    # temp copy, never the workshop home.
+    $uiCopy = Join-Path $WorkRoot 'ui\dsh-read-copy\sessions'
+    if (Test-Path $uiCopy) { Remove-Item -Recurse -Force $uiCopy }
+    New-Item -ItemType Directory -Force -Path $uiCopy | Out-Null
+    Copy-Item -Recurse -Force (Join-Path $homeDir 'sessions\*') $uiCopy
+    $uiScript = Join-Path $script:M3Dir 'dsh-session-controller.mjs'
+    Check 'M3 harness dsh-session-controller.mjs exists' (Test-Path $uiScript)
+    $uiRun = Invoke-Captured $NodePath @(
+        $uiScript, 'ui-read', '--sessions', $uiCopy, '--id', 'session-m3-ui',
+        '--expect-preset', 'standard', '--expect-title', 'Run the read-only shell smoke'
+    ) 'dsh-session-controller.mjs ui-read'
+    Check 'shipped session-controller read path opens the lin session' ($uiRun.ExitCode -eq 0) (Format-Tail $uiRun.Output 8)
+    $ui = Get-ResultJSON $uiRun.Output
+    Check 'M3 ui-read reports ok' ($null -ne $ui -and $ui.ok -eq $true)
+    Check 'M3 ui-read is the shipped below-controller layer' ($ui.layer -eq 'below-session-controller')
+    $failedChecks = @($ui.checks | Where-Object { -not $_.ok })
+    Check "M3 ui-read: every shipped-path check passed ($(@($ui.checks).Count - $failedChecks.Count)/$(@($ui.checks).Count))" ($failedChecks.Count -eq 0)
+    Check 'M3 ui-read: the session was discovered by the shipped list()' ([long]$ui.listedSessions -ge 1) "listed=$($ui.listedSessions)"
+    Check 'M3 ui-read: the list projection carries the agent preset' ($ui.projections.agentPreset -eq 'standard')
+    Check 'M3 ui-read: the list projection carries the title' ($ui.projections.title -eq 'Run the read-only shell smoke')
+    Check 'M3 ui-read: the model picker projection carries provider/model' ($ui.projections.modelSelection.next.provider -eq 'deepseek-official') "selection=$($ui.projections.modelSelection.next | ConvertTo-Json -Compress)"
+    Check 'M3 ui-read: the permission badge projection row exists' ([long]$ui.open.types.'permission/preset' -eq 1)
+    Check 'M3 ui-read: the session title row exists' ([long]$ui.open.types.'session/title' -eq 1)
+    Check 'M3 ui-read: the stored history is balanced (resumable as-is)' ([long]$ui.open.eventCount -eq [long]$ui.open.persistedEventCount)
+    Check "M3 ui-read: the shipped cold read loaded every event ($($ui.open.eventCount))" ([long]$ui.open.eventCount -eq (Get-SeqCount $verify.Output))
+}
+
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
@@ -320,6 +390,9 @@ try {
     }
     if (-not $NodePath) { throw 'node runtime not found; set -NodePath or LINHOME_NODE' }
     Record "node:        $NodePath"
+    # The Node harness resolves the installed app from DSH_APP (default
+    # C:\Linhome\app); keep a -DshApp override visible to every drill.
+    $env:DSH_APP = $DshApp
     $script:LinMockScript = Join-Path $script:LinDir 'linmock.exe'
 
     Step 'build: go build lin.exe + linmock.exe'
@@ -340,7 +413,13 @@ try {
     if ($Only -eq 'all' -or $Only -eq 'reader') { Invoke-ReaderDrill }
     if ($Only -eq 'all' -or $Only -eq 'reverse') { Invoke-ReverseDrill }
     if ($Only -eq 'all' -or $Only -eq 'lease') { Invoke-LeaseDrill }
-    if ($Only -eq 'all' -or $Only -eq 'gate') { Invoke-GoGate }
+    if ($Only -eq 'all' -or $Only -eq 'ui' -or $Only -eq 'm3') { Invoke-UiDrill }
+    # -Only m3 is the M3 acceptance set: the UI-resume drill plus the DSH -> lin
+    # resume regression and the Go gate.
+    if ($Only -eq 'm3') {
+        Invoke-ReverseDrill
+    }
+    if ($Only -eq 'all' -or $Only -eq 'gate' -or $Only -eq 'm3') { Invoke-GoGate }
 
     Step 'summary'
     $failed = @($script:Checks | Where-Object { -not $_.Ok })

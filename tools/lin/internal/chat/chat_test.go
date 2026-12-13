@@ -182,22 +182,34 @@ func TestFullTurnWritesValidJournalAndProjectsJSON(t *testing.T) {
 	for _, event := range events2 {
 		types = append(types, event.Type)
 	}
-	wantJournal := "turn/start,step/start,system/message,user/message,request/header,request/context,assistant/message,tool/call,tool/result,step/end,step/start,request/header,request/context,assistant/message,step/end,turn/end"
+	// M3 pins the UI-parity state rows before the first turn and the fallback
+	// title right after the first human message.
+	wantJournal := "model/selection,sandbox/mode,approval/policy,permission/preset," +
+		"turn/start,step/start,system/message,user/message,session/title," +
+		"request/header,request/context,assistant/message,tool/call,tool/result,step/end," +
+		"step/start,request/header,request/context,assistant/message,step/end,turn/end"
 	if strings.Join(types, ",") != wantJournal {
 		t.Fatalf("journal event types = %v\nwant %v", types, wantJournal)
 	}
+	header, events2, err = journal.LoadFile(path)
+	if err != nil {
+		t.Fatalf("reload journal: %v", err)
+	}
+	if header.AgentPreset != DefaultAgentPreset {
+		t.Fatalf("header agentPreset = %q, want %q", header.AgentPreset, DefaultAgentPreset)
+	}
 	// Surface events carry their surfaceOp; tool/result cites its call.
-	for _, index := range []int{2, 3, 6, 8, 13} {
+	for _, index := range []int{6, 7, 11, 13, 18} {
 		if string(events2[index].SurfaceOp) != `"append"` {
 			t.Fatalf("event %s surfaceOp = %s", events2[index].Type, events2[index].SurfaceOp)
 		}
 	}
-	if len(events2[8].SourceEventSeqs) != 1 || events2[8].SourceEventSeqs[0] != events2[7].Seq {
-		t.Fatalf("tool/result sourceEventSeqs = %v, call seq = %d", events2[8].SourceEventSeqs, events2[7].Seq)
+	if len(events2[13].SourceEventSeqs) != 1 || events2[13].SourceEventSeqs[0] != events2[12].Seq {
+		t.Fatalf("tool/result sourceEventSeqs = %v, call seq = %d", events2[13].SourceEventSeqs, events2[12].Seq)
 	}
 	// The assistant message carries cache-aware usage and the replay envelope.
 	var assistant assistantEventData
-	if err := json.Unmarshal(events2[6].Data, &assistant); err != nil {
+	if err := json.Unmarshal(events2[11].Data, &assistant); err != nil {
 		t.Fatalf("decode assistant message: %v", err)
 	}
 	if assistant.Usage == nil || assistant.Usage.InputTokens != 12 {
@@ -215,11 +227,49 @@ func TestFullTurnWritesValidJournalAndProjectsJSON(t *testing.T) {
 	}
 	// The request header records the exact tool set and config.
 	var headerRow requestHeaderData
-	if err := json.Unmarshal(events2[4].Data, &headerRow); err != nil {
+	if err := json.Unmarshal(events2[9].Data, &headerRow); err != nil {
 		t.Fatalf("decode request header: %v", err)
 	}
 	if len(headerRow.Header.Tools) != 6 || headerRow.Reason != "initial" || headerRow.Header.Config.Model != "deepseek-flash" {
 		t.Fatalf("request header = %+v", headerRow)
+	}
+	if headerRow.Header.Config.Provider != DefaultProvider || headerRow.Header.Config.MaxTokens != 4096 {
+		t.Fatalf("request header config shape = %+v", headerRow.Header.Config)
+	}
+	// request/context carries the route metadata (context window + system-prompt
+	// mode), not the call config.
+	var contextRow requestContextData
+	if err := json.Unmarshal(events2[10].Data, &contextRow); err != nil {
+		t.Fatalf("decode request context: %v", err)
+	}
+	if contextRow.Provider != DefaultProvider || contextRow.Model != "deepseek-flash" ||
+		contextRow.ContextWindow != 1048576 || contextRow.SystemPromptUpdate != "in-history" {
+		t.Fatalf("request context = %+v", contextRow)
+	}
+	// The state rows follow their declaring packages.
+	var selection modelSelectionData
+	if err := json.Unmarshal(events2[0].Data, &selection); err != nil {
+		t.Fatalf("decode model/selection: %v", err)
+	}
+	if selection.Provider != DefaultProvider || selection.Model != "deepseek-flash" || selection.ReasoningEffort != "high" {
+		t.Fatalf("model/selection = %+v", selection)
+	}
+	if got := string(events2[1].Data); got != `{"mode":"workspace-write"}` {
+		t.Fatalf("sandbox/mode = %s", got)
+	}
+	if got := string(events2[2].Data); got != `{"policy":"ask"}` {
+		t.Fatalf("approval/policy = %s", got)
+	}
+	if got := string(events2[3].Data); got != `{"preset":"workspace-write"}` {
+		t.Fatalf("permission/preset = %s", got)
+	}
+	// The fallback title cites the human message it summarizes.
+	var title sessionTitleData
+	if err := json.Unmarshal(events2[8].Data, &title); err != nil {
+		t.Fatalf("decode session/title: %v", err)
+	}
+	if title.Title == "" || len(title.MessageSeqs) != 1 || title.MessageSeqs[0] != events2[7].Seq || title.Source.Kind != "fallback" {
+		t.Fatalf("session/title = %+v", title)
 	}
 
 	// The model request went to the Messages endpoint with auth and the six tools.

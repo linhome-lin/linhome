@@ -23,7 +23,7 @@ nothing was pushed; no file under `C:\Linhome` or `C:\Users\DmSh\.dsh` was modif
 | 2 | The **shipped DSH writer** write-opens that lin journal (acquiring the same kernel lease, re-validating the whole log) and appends a turn bracket; `lin journal verify` accepts the result | **proven** |
 | 3 | `lin journal verify` + `lin chat --resume` load a **real DSH-written journal** (297 events, 43 tool calls, 33 steps), replay its history, append one mock turn (297 → 305 events), and the **shipped DSH reader** accepts the mixed journal | **proven** |
 | 4 | `lin` and DSH **exclude each other's writers** on the same session in both directions via the kernel lease, and a killed holder never wedges the session (kernel release) | **proven** (Windows named semaphore; POSIX flock code is ported but not drilled on this host) |
-| 5 | The DSH **web UI** can resume a `lin` session in a shared live home | **not yet claimed** — journal/read/write/lease layers are proven; the UI preset/state layer is the remaining last mile (§6) |
+| 5 | The DSH **web UI** can resume a `lin` session in a shared live home | **not claimed in M2** — journal/read/write/lease layers are proven; the UI preset/state layer was the remaining last mile (§6). **M3** ([docs/M3-UI-RESUME.md](M3-UI-RESUME.md)) later closed the row/state/projection layer at module level and left only the live browser/soak step. |
 
 One writer change was required for (1): M1 wrote `tool/result` messages with only
 `message.toolCallId`; the current install's v4 admission also requires
@@ -310,6 +310,12 @@ node tools/m2/dsh-lease.mjs try --dir <copy>\sessions\<project>\<session-id>
 
 What is proven ends at the persistence/Session-data boundary the UI sits on. The remaining work,
 in rough order of importance:
+
+> **M3 follow-up:** the state/preset/projection gaps **2–5** below were closed on branch
+> `lin/m3-ui-resume` and proven against the shipped read path below `SessionController`; see
+> [docs/M3-UI-RESUME.md](M3-UI-RESUME.md). The list is retained as the M2 record. Gaps **1, 6, 7,
+> 8, 9, 10** above the copies/POSIX/version-pin line remain open, with gap 1 (live shared home /
+> web UI) still the last mile.
 
 1. **Shared live home not drilled.** The drill always uses a copied sessions root. Putting `lin`
    sessions under the live `C:\Linhome\home\sessions` was deliberately out of scope (live-home

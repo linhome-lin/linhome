@@ -42,6 +42,10 @@ type Config struct {
 	Workspace string
 	// Model is the provider model id.
 	Model string
+	// Provider is the durable model route name recorded in the journal. It
+	// defaults to the shipped web composition's default DeepSeek route; a
+	// workshop that resumes through another DSH route can record that one.
+	Provider string
 	// BaseURL is the Messages root; flag/env supply it for tests.
 	BaseURL string
 	// APIKey is read by the CLI from DEEPSEEK_API_KEY only.
@@ -57,6 +61,15 @@ type Config struct {
 	// SessionID resumes an existing session or names a new one; empty
 	// generates session-<uuid>.
 	SessionID string
+	// AgentPreset is the header's recorded composition id; the shipped web
+	// bundle's default is "standard".
+	AgentPreset string
+	// PermissionPreset names the shipped permission bundle pinned into a new
+	// session's permission/preset, sandbox/mode, and approval/policy rows.
+	PermissionPreset string
+	// Title is an explicit user title written once (source kind "user"). Empty
+	// derives the deterministic first-prompt fallback at the first turn.
+	Title string
 	// Sink receives committed run events. Nil selects a plain sink.
 	Sink Sink
 	// CacheControl asks the gateway for explicit client-side prompt-cache
@@ -129,9 +142,17 @@ func New(config Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	writer, err := openOrCreateSession(normalized)
+	writer, created, err := openOrCreateSession(normalized)
 	if err != nil {
 		return nil, err
+	}
+	if created {
+		// A fresh session pins the UI state rows the shipped web UI reads before
+		// its first turn: model selection and the permission bundle.
+		if _, err := writer.Append(initialSessionStateEvents(normalized)...); err != nil {
+			writer.Close()
+			return nil, fmt.Errorf("journal append: %w", err)
+		}
 	}
 	state, err := replayEvents(writer.Events())
 	if err != nil {
@@ -150,6 +171,19 @@ func New(config Config) (*Runner, error) {
 	if err := runner.healInterruptedTurn(); err != nil {
 		writer.Close()
 		return nil, err
+	}
+	if !created {
+		if err := runner.backfillUIState(normalized); err != nil {
+			writer.Close()
+			return nil, err
+		}
+	}
+	if normalized.Title != "" && !runner.state.hasTitle {
+		if _, err := runner.append(explicitTitleEvent(normalized.Title)); err != nil {
+			writer.Close()
+			return nil, err
+		}
+		runner.state.hasTitle = true
 	}
 	sink.Session(writer.SessionID(), normalized.Workspace)
 	return runner, nil
@@ -178,6 +212,9 @@ func normalizeConfig(config Config) (Config, error) {
 	if config.Model == "" {
 		config.Model = DefaultModel
 	}
+	if config.Provider == "" {
+		config.Provider = DefaultProvider
+	}
 	if config.BaseURL == "" {
 		config.BaseURL = os.Getenv("DEEPSEEK_BASE_URL")
 	}
@@ -197,6 +234,23 @@ func normalizeConfig(config Config) (Config, error) {
 	}
 	if config.MaxSteps <= 0 {
 		config.MaxSteps = DefaultMaxSteps
+	}
+	if config.AgentPreset == "" {
+		config.AgentPreset = DefaultAgentPreset
+	}
+	if config.PermissionPreset == "" {
+		config.PermissionPreset = DefaultPermissionPreset
+	}
+	if err := validatePermissionPreset(config.PermissionPreset); err != nil {
+		return Config{}, fmt.Errorf("chat: %w", err)
+	}
+	if config.Title != "" {
+		// Mirror the shipped rename path: sanitize, truncate to the base bundle's
+		// maxTitleBytes (80), and refuse a title that normalizes to nothing.
+		config.Title = strings.TrimRight(truncateTitleUTF8(cleanTitleText(config.Title), 80), " ")
+		if config.Title == "" {
+			return Config{}, fmt.Errorf("chat: --title is empty after normalization")
+		}
 	}
 	return config, nil
 }
@@ -222,35 +276,44 @@ func validateWorkshopHome(home string) error {
 	return nil
 }
 
-func openOrCreateSession(config Config) (*journal.Writer, error) {
+// openOrCreateSession opens a stored session or creates a new one. The second
+// return reports creation so the caller can write the session's initial state
+// rows exactly once.
+func openOrCreateSession(config Config) (*journal.Writer, bool, error) {
 	sessionID := config.SessionID
 	if sessionID == "" {
 		generated, err := newSessionID()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		writer, err := journal.CreateSession(config.Home, journal.SessionHeader{
-			Type: "session",
-			ID:   generated,
-			Cwd:  config.Workspace,
+			Type:        "session",
+			ID:          generated,
+			Cwd:         config.Workspace,
+			AgentPreset: config.AgentPreset,
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return writer, nil
+		return writer, true, nil
 	}
 	writer, err := journal.OpenSession(config.Home, sessionID)
 	if err == nil {
-		return writer, nil
+		return writer, false, nil
 	}
 	if !errors.Is(err, journal.ErrSessionNotFound) {
-		return nil, err
+		return nil, false, err
 	}
-	return journal.CreateSession(config.Home, journal.SessionHeader{
-		Type: "session",
-		ID:   sessionID,
-		Cwd:  config.Workspace,
+	created, err := journal.CreateSession(config.Home, journal.SessionHeader{
+		Type:        "session",
+		ID:          sessionID,
+		Cwd:         config.Workspace,
+		AgentPreset: config.AgentPreset,
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	return created, true, nil
 }
 
 // newSessionID returns a session-<uuidv4> identity, matching the app's headless
@@ -328,6 +391,32 @@ func (runner *Runner) append(events ...journal.Event) ([]int64, error) {
 	return seqs, nil
 }
 
+// backfillUIState normalizes a stored M1/M2 lin session so the shipped web UI
+// can list and resume it: it appends the model selection and permission rows when
+// the log carries none of them (DSH-authored logs always pin the permission
+// triple, so another implementation's session state is never rewritten), then a
+// deterministic fallback title when the log has a human prompt but no title.
+func (runner *Runner) backfillUIState(config Config) error {
+	rows := backfillStateEvents(config, runner.writer.Events())
+	if len(rows) > 0 {
+		if _, err := runner.append(rows...); err != nil {
+			return err
+		}
+	}
+	if runner.state.hasTitle || runner.state.firstHumanSeq < 0 {
+		return nil
+	}
+	title := fallbackTitle(runner.state.firstHumanText)
+	if title == "" {
+		return nil
+	}
+	if _, err := runner.append(fallbackTitleEvent(title, runner.state.firstHumanSeq)); err != nil {
+		return err
+	}
+	runner.state.hasTitle = true
+	return nil
+}
+
 // RunTurn runs one user turn: the agent loop until the model stops asking for
 // tools, a terminal failure, or the step bound. Every durable event is written
 // before the corresponding projection event.
@@ -368,9 +457,17 @@ func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
 		if _, err := runner.append(journal.Event{Type: "request/header", Data: runner.headerData(turn, step)}); err != nil {
 			return runner.journalFailure(err)
 		}
+		context := requestContextData{
+			Provider:      runner.config.Provider,
+			Model:         runner.config.Model,
+			ContextWindow: defaultContextWindow,
+		}
+		if update := systemPromptUpdateFor(runner.config.Provider, runner.config.Model); update != "" {
+			context.SystemPromptUpdate = update
+		}
 		if _, err := runner.append(journal.Event{
 			Type: "request/context",
-			Data: requestContextData{Provider: "deepseek", Model: runner.config.Model},
+			Data: context,
 		}); err != nil {
 			return runner.journalFailure(err)
 		}
@@ -477,7 +574,7 @@ func (runner *Runner) appendTurnInput(turn, step int, userText string) error {
 		return nil
 	}
 	messageID := modelMessageID(runner.SessionID(), runner.writer.NextSeq())
-	if _, err := runner.append(journal.Event{
+	seqs, err := runner.append(journal.Event{
 		Type: "user/message",
 		Data: userEventData{
 			Role:    "user",
@@ -486,13 +583,29 @@ func (runner *Runner) appendTurnInput(turn, step int, userText string) error {
 			ID:      messageID,
 		},
 		SurfaceOp: "append",
-	}); err != nil {
+	})
+	if err != nil {
 		return err
+	}
+	if runner.state.firstHumanSeq < 0 && len(seqs) == 1 {
+		runner.state.firstHumanSeq = seqs[0]
+		runner.state.firstHumanText = userText
 	}
 	runner.state.messages = append(runner.state.messages, gateway.Message{
 		Role:    "user",
 		Content: []gateway.ContentBlock{{Type: "text", Text: userText}},
 	})
+	// A session that has just received its first human prompt records the
+	// deterministic fallback title, so the web UI list shows a title instead of
+	// "Untitled". Resumed sessions backfilled their title in New().
+	if !runner.state.hasTitle && len(seqs) == 1 && runner.state.firstHumanSeq == seqs[0] {
+		if title := fallbackTitle(userText); title != "" {
+			if _, err := runner.append(fallbackTitleEvent(title, seqs[0])); err != nil {
+				return err
+			}
+			runner.state.hasTitle = true
+		}
+	}
 	return nil
 }
 
@@ -519,7 +632,9 @@ func (runner *Runner) callModel(ctx context.Context) (*streamedCall, error) {
 	call := &streamedCall{}
 	result, err := runner.client.Stream(ctx, request, func(chunk gateway.StreamChunk) error {
 		call.chunks = append(call.chunks, chunk)
-		call.times = append(call.times, relativeMillis(started))
+		// The durable compact stream records absolute epoch milliseconds, like
+		// the app's timed chunks; the gateway callback supplies relative timing.
+		call.times = append(call.times, started.UnixMilli()+relativeMillis(started))
 		return nil
 	})
 	if err != nil {
@@ -540,7 +655,7 @@ func (runner *Runner) assistantMessageData(turn, step int, call *streamedCall) a
 			Content: assistantContent(call.result.Blocks),
 			Source: messageSource{
 				Kind:        "model",
-				Provider:    "deepseek",
+				Provider:    runner.config.Provider,
 				Model:       runner.config.Model,
 				ReplayState: call.result.ReplayState,
 			},
@@ -628,11 +743,10 @@ func (runner *Runner) headerData(turn, step int) requestHeaderData {
 		reason = "initial"
 	}
 	header := headerEpoch{Config: requestConfig{
-		Provider:        "deepseek",
+		Provider:        runner.config.Provider,
 		Model:           runner.config.Model,
 		ReasoningEffort: runner.config.Effort,
 		MaxTokens:       runner.config.MaxTokens,
-		ContextWindow:   defaultContextWindow,
 	}}
 	for _, schema := range runner.tools.Schemas() {
 		header.Tools = append(header.Tools, headerTool{

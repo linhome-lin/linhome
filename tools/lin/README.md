@@ -1,7 +1,7 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module contains three milestones on branch `lin/m2-coexistence` (tool version `0.3.0`):
+This module contains four milestones on branch `lin/m3-ui-resume` (tool version `0.4.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -15,6 +15,15 @@ This module contains three milestones on branch `lin/m2-coexistence` (tool versi
   directions. Evidence and the remaining gaps live in
   [docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md); the offline harness is
   [`tools/m2/`](../m2/README.md).
+- **M3 — UI resume parity.** A `lin` session now records the state rows the shipped DSH **web
+  session-controller/UI** reads — header `agentPreset: "standard"` (the web bundle's default),
+  `model/selection`, `permission/preset` + `sandbox/mode` + `approval/policy`, and a
+  `session/title` fallback — writes native `request/header`/`request/context` shapes, and packs
+  the assistant stream exactly like the app's accumulator. An offline harness
+  ([`tools/m3/`](../m3/README.md)) opens the result through the shipped
+  persistence/session-data/projection/title read path (the layer below `SessionController`) and
+  proves list/open/history/projections. Evidence, matrix, and remaining gaps:
+  [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -29,6 +38,10 @@ The M2 drill imports the **shipped** DSH modules from the installed app tree rea
 (`@deepseek-ai/dsh-session-persistence-jsonl`'s persistence service, `@deepseek-ai/dsh-session`'s
 `checkSessionLog`, and the kernel-backed `SessionWriteLease`) and runs them over temp copies
 only. It does not need `dsh web` or the `dsh` CLI, and it makes no provider call.
+
+The M3 drill imports the same way the shipped **session-data**, **session-projection**,
+**session-title**, **session-query**, and **dsh-llm** stream modules, and drives one `ui-read`
+over a session copy. It also starts no server and makes no provider call.
 
 **No live home is written by anything here.** `lin chat` refuses a workshop home that overlaps
 `DSH_HOME` or this line's live home (`C:\Linhome\home`); journal writes additionally apply the
@@ -86,6 +99,10 @@ lin chat --home D:\lin-workshop\home
 | `--home <dir>` | `$LIN_HOME`, else `<cwd>/.lin-home` | Isolated workshop home. Refused if it overlaps the live DSH home / `C:\Linhome\home`. |
 | `--workspace <dir>` | `<home>/workspace` | The only filesystem the tools may touch; must stay inside the home. |
 | `--model <id>` | `deepseek-flash` | Model id on the Messages wire. |
+| `--provider <id>` | `deepseek-official` | Durable model route recorded in the journal. `deepseek-official` is the shipped web composition's default DeepSeek route (API-key route, the behavior the gateway reproduces); use `deepseek-account` for an account-signed-in shared home. |
+| `--agent-preset <id>` | `standard` | Header `agentPreset` recorded when the session is created. `standard` is `@deepseek-ai/dsh-web-app`'s `agent-preset-registry.default`; existing headers are never rewritten. |
+| `--permission-preset <name>` | `workspace-write` | Permission bundle pinned into a new session: `read-only` (read-only/ask), `workspace-write` (workspace-write/ask), or `danger-full-access` (danger-full-access/never). The workshop never escalates, so `ask` fails closed exactly like a headless run. |
+| `--title <text>` | derived fallback | Explicit title (source kind `user`) when the log has none; otherwise the first prompt derives the deterministic 5-word/40-byte fallback title. |
 | `--session-id <id>` | fresh `session-<uuid>` | Resume that session when stored under the home; otherwise create it with that id. |
 | `--headless` | off | Run one task and exit. Exit 0 only when the durable turn completed. |
 | `--json` | off | Newline-delimited JSON projection on stdout (implies `--headless`). |
@@ -113,8 +130,9 @@ workspace, tool subprocess environments, or logs; the gateway client never print
 
 The project-key and session-directory encodings are byte-compatible with
 `session-persistence-jsonl/src/format.ts` (`projectKey`, `encodeSegment`). The header records
-`cwd` = workspace, `isSeeded: false`, `delegationDepth: 0`, and deliberately **omits
-`agentPreset`** so a later DSH resume is not tied to a composition this workshop does not have.
+`cwd` = workspace, `isSeeded: false`, `delegationDepth: 0`, and (since M3) the recorded
+`agentPreset` — by default `standard`, the shipped web bundle's default composition, so the web
+UI's agent-preset projection reads the same composition the UI would create a session under.
 
 ## What one turn writes
 
@@ -123,13 +141,18 @@ representative two-step turn with one tool call:
 
 | # | row | notes |
 |---|---|---|
+| 0 | `model/selection` | `{provider, model, reasoningEffort}`: the model/effort the web UI model picker and every resumed request read. |
+| 0 | `sandbox/mode` | `{mode}` from the permission preset (`workspace-write` by default). |
+| 0 | `approval/policy` | `{policy: "ask"}` from the permission preset; the workshop has no answerer, so asks fail closed. |
+| 0 | `permission/preset` | `{preset}`: the shipped preset name whose bundle the two rows above match. |
 | 1 | `turn/start` | `{turn}` |
 | 2 | `step/start` | `{turn, step}` |
 | 3 | `system/message` | once per session; assembled prompt, source `system-prompt` |
 | 4 | `user/message` | `surfaceOp: "append"` |
-| 5 | `request/header` | exact config + six tool schemas, `reason: initial` or `change` |
-| 6 | `request/context` | `{provider, model}` |
-| 7 | `assistant/message` | committed content, `usage` (incl. `cacheReadTokens`), compact `stream`, replay envelope in `source.replayState` |
+| 4a | `session/title` | once, right after the first human message: deterministic fallback (`source.kind: "fallback"`) citing that message's seq; `--title` writes an explicit user title (`messageSeqs: []`) instead |
+| 5 | `request/header` | exact call config (provider, model, effort, maxTokens; **no** contextWindow) + six tool schemas, `reason: initial` or `change` |
+| 6 | `request/context` | route metadata `{provider, model, contextWindow, systemPromptUpdate: "in-history"}` |
+| 7 | `assistant/message` | committed content, `usage` (incl. `cacheReadTokens`), the app's **packed** compact `stream` (`text-chunks`/`reasoning-chunks`/`tool-call-chunks` runs + raw `chunk` records, absolute epoch-ms times), replay envelope in `source.replayState` |
 | 8 | `tool/call` | `{turn, step, callId, name, arguments}` (arguments are the raw JSON string) |
 | 9 | `tool/result` | first-class tool-role message: `role: "tool"`, `source: {kind: "tool", callId}`, `toolCallId` equal to that callId, text content; `surfaceOp: "append"`, `sourceEventSeqs: [callSeq]`, error metadata when the tool failed |
 | 10 | `step/end` | |
@@ -144,6 +167,12 @@ and a DSH write-open + append — see
 true: a v4 `tool/result` message must carry a tool source whose `callId` equals the message's
 `toolCallId` (`format v4 tool/result at seq N requires toolCallId matching its tool source` from
 `session-format-v3-to-v4/src/tool-role.ts`); M1 wrote only `toolCallId`.
+
+As of M3 the reader-open session is also **UI-readable**: the header preset, model selection,
+permission rows, title, and native request/stream shapes above are exactly what the shipped
+`session-controller`-facing read path projects, and `tools/m3` re-runs the M2 reader/write-probe
+plus the projection open on every acceptance run — see
+[docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md).
 
 ## Journal writer contract
 
@@ -326,16 +355,42 @@ committed assistant text and `[tool]` activity lines.
 with the M1 mock scripts; it reuses `internal/mockllm`, never contacts a provider, and is only a
 development helper.
 
-## What is not implemented in M1/M2
+## M3: UI resume parity
+
+The web-UI layer below `SessionController` is proven by
+[`tools/m3/dsh-session-controller.mjs`](../m3/dsh-session-controller.mjs): it imports the
+installed harness read-only and runs one `ui-read` over a session copy — persistence `list()`,
+the shipped session-data cold open (`checkSessionLog` + `validateSessionLog`), projection
+hydration with the shipped `agentPreset`/`modelSelection`/`title` definitions, `foldSessionTitle`,
+`session-query` `readColdSessionLog`, and the `dsh-llm` `expandAssistantStream` parity check. No
+`dsh web`, no profile, no model call.
+
+```powershell
+# from the repo root; offline, copy-only, no provider spend
+powershell -File .\tools\m3\run-m3-acceptance.ps1              # ui + reverse + gate
+powershell -File .\tools\m3\run-m3-acceptance.ps1 -Only ui      # session-controller seam only
+
+# one Node step over a copy (no Go)
+node tools\m3\dsh-session-controller.mjs ui-read --sessions <copy>\sessions --id <id> `
+  --expect-preset standard --expect-title 'First prompt fallback title'
+```
+
+On resume, `lin` normalizes an old M1/M2 lin log (no state rows → appends the model selection and
+permission triple; no title → appends the fallback title citing the first human message). It never
+rewrites a DSH-authored log's recorded permission/model state: the state-row backfill is skipped
+whenever the whole permission triple is present.
+
+## What is not implemented in M1/M2/M3
 
 Deliberately out of this slice (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list and
 the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI styling,
 compaction/checkpoint tools, memory injection, skills, schedules, jobs, subagents, web
 search/fetch, images/attachments, and provider retries/backoff. The DSH journal interop drill and
 the cross-implementation lease drill were delivered in M2 (see
-[docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); what M2 leaves open is the end-to-end
-DSH **web UI** resume of a `lin` session in a shared live home — the UI/preset layer, not the
-journal, write path, or lease, which are proven.
+[docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); the UI state/projection/stream layer was
+delivered in M3 (see [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md)). What remains open is the
+live shared-home soak (a browser opening the session in the real web UI against a shared home),
+not the journal, presets, projections, write path, or lease, which are proven at module level.
 
 ---
 
@@ -492,6 +547,9 @@ go test ./cmd/lin -run TestRealJournalCopiesReadOnly -v
 # M2 coexistence tests (skip automatically when the DSH install / Node are absent)
 $env:DSH_APP='C:\Linhome\app'; $env:LINHOME_NODE='C:\Linhome\runtime\node.exe'
 go test ./internal/journal -run 'TestM2' -v
+
+# M3 UI-resume row/stream parity tests (pure Go, always run)
+go test ./internal/chat -run 'TestStreamRecords|TestFallbackTitle|TestInitialSessionState|TestBackfillStateEvents|TestCreatedSession|TestLegacyLinSession' -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -520,6 +578,13 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   appends to it, and the Go writer and the shipped DSH lease exclude each other across processes
   in both directions, including takeover after a killed holder. These tests drive the Node
   harness in [`tools/m2/`](../m2/README.md) and skip without an installed DSH tree and Node.
+- **M3 UI resume (`internal/chat/m3_ui_resume_test.go`):** the packed assistant-stream form
+  (text/reasoning/tool-call runs, raw chunk records, name-presence splits, absolute times),
+  the deterministic 5-word/40-byte title fallback (controls/ANSI/directional stripping), the
+  creation-time state batch and preset→sandbox/approval mapping, the conservative legacy-only
+  state backfill, a created session pinning the UI rows exactly once across a resume, and an
+  M1/M2-shaped log gaining its UI rows + title on resume. The session-controller-seam check
+  lives in [`tools/m3/`](../m3/README.md) and runs in the M3 acceptance script.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -538,7 +603,8 @@ tools/lin/
   internal/tools/              six native tools, workspace confinement, approval allowlist,
                                shell runner and environment scrub
   internal/chat/               agent loop, context assembly, history replay, sinks (JSON/plain),
-                               session lifecycle and crash repair
+                               session lifecycle and crash repair, M3 UI state rows + title +
+                               packed assistant stream
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
   vendor/github.com/klauspost/compress/zstd   vendored zstd

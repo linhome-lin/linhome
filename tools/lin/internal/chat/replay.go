@@ -17,6 +17,14 @@ type sessionState struct {
 	openTurn   bool
 	openStep   int
 	lastTurn   int
+	// hasTitle reports that the log already carries a session/title row; the
+	// first turn then appends none.
+	hasTitle bool
+	// firstHumanSeq is the seq of the first human-authored user/message row
+	// (source.kind "user"), or -1 before one exists. A fallback title must cite it.
+	firstHumanSeq int64
+	// firstHumanText is the text of that first human row, used for the title fallback.
+	firstHumanText string
 }
 
 // replayEvents reconstructs the model-visible history and lifecycle counters
@@ -24,7 +32,7 @@ type sessionState struct {
 // unrecognized row is skipped (forward compatibility), but a malformed known
 // row fails loudly rather than silently truncating history.
 func replayEvents(events []journal.RawEvent) (*sessionState, error) {
-	state := &sessionState{nextTurn: 1}
+	state := &sessionState{nextTurn: 1, firstHumanSeq: -1}
 	for _, event := range events {
 		switch event.Type {
 		case "turn/start":
@@ -59,7 +67,15 @@ func replayEvents(events []journal.RawEvent) (*sessionState, error) {
 			if err != nil {
 				return nil, err
 			}
+			var data userEventData
+			if err := json.Unmarshal(event.Data, &data); err == nil &&
+				data.Source.Kind == "user" && state.firstHumanSeq < 0 {
+				state.firstHumanSeq = event.Seq
+				state.firstHumanText = textOfDurableBlocks(data.Content)
+			}
 			state.messages = append(state.messages, message)
+		case "session/title":
+			state.hasTitle = true
 		case "assistant/message":
 			message, err := replayAssistantMessage(event.Data)
 			if err != nil {
@@ -157,6 +173,18 @@ func replayUserMessage(raw json.RawMessage) (gateway.Message, error) {
 		return gateway.Message{}, fmt.Errorf("resume: user/message row has no text content")
 	}
 	return message, nil
+}
+
+// textOfDurableBlocks concatenates the text blocks of a durable message content
+// array, as the title fallback and surface projectors do.
+func textOfDurableBlocks(blocks []messageContentBlock) string {
+	var builder strings.Builder
+	for _, block := range blocks {
+		if block.Type == "text" {
+			builder.WriteString(block.Text)
+		}
+	}
+	return builder.String()
 }
 
 func replayAssistantMessage(raw json.RawMessage) (gateway.Message, error) {

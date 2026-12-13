@@ -30,6 +30,16 @@ options:
   --home <dir>          isolated workshop home (default: $LIN_HOME, else <cwd>/.lin-home)
   --workspace <dir>     tool workspace inside the home (default: <home>/workspace)
   --model <id>          model id (default: deepseek-flash)
+  --provider <id>       durable model route recorded in the journal: the shipped
+                        web composition's DeepSeek route (default: deepseek-official;
+                        use deepseek-account for an account-signed-in shared home)
+  --agent-preset <id>   header agentPreset recorded at creation (default: standard,
+                        the shipped web composition's default preset)
+  --permission-preset <name>
+                        permission bundle pinned into a new session: read-only,
+                        workspace-write (default), or danger-full-access
+  --title <text>        explicit session title (source kind "user"); without it
+                        the first prompt derives the deterministic fallback title
   --session-id <id>     resume that session when stored, otherwise create it
                         (default: a fresh session-<uuid>)
   --headless            run one task and exit; exit 0 only when the turn completed
@@ -60,17 +70,21 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	jsonRequested := hasChatFlag(args, "json")
 	flags, err := parseFlags(args, map[string]flagSpec{
-		"home":          {kind: flagValue},
-		"workspace":     {kind: flagValue},
-		"model":         {kind: flagValue},
-		"session-id":    {kind: flagValue},
-		"headless":      {kind: flagBool},
-		"json":          {kind: flagBool},
-		"max-turns":     {kind: flagValue},
-		"max-tokens":    {kind: flagValue},
-		"effort":        {kind: flagValue},
-		"base-url":      {kind: flagValue},
-		"cache-control": {kind: flagBool},
+		"home":              {kind: flagValue},
+		"workspace":         {kind: flagValue},
+		"model":             {kind: flagValue},
+		"provider":          {kind: flagValue},
+		"agent-preset":      {kind: flagValue},
+		"permission-preset": {kind: flagValue},
+		"title":             {kind: flagValue},
+		"session-id":        {kind: flagValue},
+		"headless":          {kind: flagBool},
+		"json":              {kind: flagBool},
+		"max-turns":         {kind: flagValue},
+		"max-tokens":        {kind: flagValue},
+		"effort":            {kind: flagValue},
+		"base-url":          {kind: flagValue},
+		"cache-control":     {kind: flagBool},
 	})
 	if err != nil {
 		return chatUsageFailure(stdout, stderr, jsonRequested, err)
@@ -125,16 +139,20 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	config := chat.Config{
-		Home:         home,
-		Workspace:    flags.values["workspace"],
-		Model:        flags.values["model"],
-		BaseURL:      flags.values["base-url"],
-		APIKey:       apiKey,
-		Effort:       effort,
-		MaxTokens:    int(maxTokens),
-		MaxSteps:     int(maxTurns),
-		SessionID:    flags.values["session-id"],
-		CacheControl: flags.bools["cache-control"],
+		Home:             home,
+		Workspace:        flags.values["workspace"],
+		Model:            flags.values["model"],
+		Provider:         flags.values["provider"],
+		BaseURL:          flags.values["base-url"],
+		APIKey:           apiKey,
+		Effort:           effort,
+		MaxTokens:        int(maxTokens),
+		MaxSteps:         int(maxTurns),
+		SessionID:        flags.values["session-id"],
+		AgentPreset:      flags.values["agent-preset"],
+		PermissionPreset: flags.values["permission-preset"],
+		Title:            flags.values["title"],
+		CacheControl:     flags.bools["cache-control"],
 	}
 	if jsonMode {
 		config.Sink = chat.NewJSONSink(stdout)

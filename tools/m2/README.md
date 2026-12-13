@@ -7,6 +7,12 @@ and the cross-process write lease. The milestone record with the results matrix,
 evidence tails, gaps, and migration order is
 [docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md).
 
+The same script carries the **M3 UI-resume** drill (`-Only ui` / `-Only m3`): a
+fresh `lin` session is opened through the shipped read path the DSH web
+session-controller sits on, by [`tools/m3/dsh-session-controller.mjs`](../m3/README.md),
+and the M2 reverse direction is kept as the regression gate. See
+[docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md).
+
 Nothing here writes the live home or the installed app:
 
 - the live home (`C:\Linhome\home`) is only **read** to copy one journal for the
@@ -40,6 +46,8 @@ never copies or modifies them.
 & .\tools\m2\run-m2-acceptance.ps1 -Only reverse    # DSH -> lin resume
 & .\tools\m2\run-m2-acceptance.ps1 -Only lease      # cross-process lease, both ways
 & .\tools\m2\run-m2-acceptance.ps1 -Only gate       # gofmt / go vet / go test -short
+& .\tools\m2\run-m2-acceptance.ps1 -Only ui         # M3: shipped session-controller read path
+& .\tools\m2\run-m2-acceptance.ps1 -Only m3         # M3: ui + reverse regression + gate
 
 # self-contained copy of one live journal instead of auto-picking one
 & .\tools\m2\run-m2-acceptance.ps1 -Only reverse -ReverseJournal D:\archive\session.v4.jsonl.zstd
@@ -57,6 +65,7 @@ to `<WorkRoot>\evidence.txt`. Exit code 0 only when every requested check passed
 | `dsh-reader.mjs` | `reader-check` (list + read + `checkSessionLog`, the resume-side validation) and `write-probe` (DSH write-open/lease + append) over a session copy. |
 | `dsh-persistence.mjs` | `hold` (a real DSH persistence writer creates a session and keeps the lease) and `try-write` (write-open/append or `OWNED`). |
 | `dsh-lease.mjs` | `hold` / `try` the shipped `SessionWriteLease` directly (kernel semaphore on Windows, flock on POSIX). |
+| `../m3/dsh-session-controller.mjs` | M3 `ui-read`: opens a session copy through the shipped persistence + session-data + projection + title + stream read path (no server). |
 | `../lin/cmd/linmock` | Loopback-only DeepSeek Messages SSE endpoint reusing the M1 `internal/mockllm` scripts. |
 
 The Go side of the lease/reader drill lives in

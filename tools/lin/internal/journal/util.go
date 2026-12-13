@@ -13,7 +13,11 @@ import (
 // Version is the tool version recorded in archives and printed by the CLI.
 // 0.3.0 (M2) writes the current v4 first-class tool-role message shape:
 // tool/result source.callId equals message.toolCallId.
-const Version = "0.3.0"
+// 0.4.0 (M3) writes the web-UI state layer: header agentPreset, model/selection,
+// permission/preset + sandbox/mode + approval/policy, session/title, native
+// request/header + request/context shapes, and the app's packed
+// assistant/message stream runs (absolute epoch-ms times).
+const Version = "0.4.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.
