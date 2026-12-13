@@ -108,10 +108,7 @@ func prepareLocalRequest(
 	policy preflightPolicy,
 ) (*gateway.Request, PreflightReport, error) {
 	reserved := request.MaxTokens
-	safety := int(float64(window) * preflightSafetyRatio)
-	if safety < preflightMinSafetyTokens {
-		safety = preflightMinSafetyTokens
-	}
+	safety := preflightSafetyTokens(window)
 	budget := window - reserved - safety
 	report := PreflightReport{
 		Window:         window,
@@ -258,6 +255,17 @@ func prepareLocalRequest(
 	}
 	report.Action = "trimmed"
 	return &trimmed, report, nil
+}
+
+// preflightSafetyTokens is the window reserve the local preflight holds back for
+// the chat template, BOS/EOS, and tokenizer differences. The staged compaction
+// planner budgets every chunk against the same reserve.
+func preflightSafetyTokens(window int) int {
+	safety := int(float64(window) * preflightSafetyRatio)
+	if safety < preflightMinSafetyTokens {
+		safety = preflightMinSafetyTokens
+	}
+	return safety
 }
 
 // countRequestTokens returns the request's token count and the estimator source:

@@ -119,6 +119,10 @@ type CompactOptions struct {
 	// local model below the recommended checkpoint-continuation tier. Manual
 	// compaction always runs and only reports the tier warning.
 	AllowSmallModel bool
+	// Progress optionally receives staged-summarization progress events. It is a
+	// telemetry hook only (the CLI prints them to stderr); it never changes the
+	// durable transaction.
+	Progress func(StagedEvent)
 }
 
 // Compactor owns one open session writer for a `lin compact` run.
@@ -184,6 +188,7 @@ func NewCompactor(options CompactOptions) (*Compactor, error) {
 		keepSnapshots:    normalized.KeepSnapshots,
 		local:            isLocalRoute(normalized.Provider),
 		tokenCounter:     normalized.TokenCounter,
+		progress:         normalized.Progress,
 	}
 	return &Compactor{writer: writer, deps: deps, options: normalized}, nil
 }
@@ -297,6 +302,7 @@ type compactionDeps struct {
 	keepSnapshots    int
 	local            bool
 	tokenCounter     tokenCounterFunc
+	progress         func(StagedEvent)
 }
 
 // compactionRunOptions selects the entry-point policy.
@@ -329,6 +335,10 @@ type CompactionReport struct {
 	// Warnings are operator-facing findings that did not fail the run, e.g. a
 	// local summarizer below the checkpoint-continuation model tier.
 	Warnings []string `json:"warnings,omitempty"`
+	// Staged is set when the selected region did not fit the local window in one
+	// request and the summary was produced by bounded chunked (map-reduce) calls.
+	// The durable row sequence is unchanged.
+	Staged *StagedReport `json:"staged,omitempty"`
 }
 
 // SelectionReport describes the surface span chosen for compaction.
@@ -486,10 +496,11 @@ func (deps *compactionDeps) run(ctx context.Context, writer *journal.Writer, opt
 	}
 	report.RestorePoint = snapshot.report()
 
-	summary, err := deps.summarize(ctx, state, selection, budget)
+	summary, staged, err := deps.summarize(ctx, state, selection, budget)
 	if err != nil {
 		return nil, err
 	}
+	report.Staged = staged
 	framed := frameSummary(summary.blocks)
 	framedTokens := estimateContentBlocks(framed) + roleOverhead
 	if framedTokens >= report.Selection.ShadowedTokens {
@@ -550,50 +561,73 @@ type summaryOutcome struct {
 	blocks    []messageContentBlock
 	rawOutput []messageContentBlock
 	usage     *gateway.Usage
+	// capTokens is the generation cap the summarization calls actually sent. A
+	// staged run sends the per-call staged cap, not the configured one-shot cap.
+	capTokens int
 }
 
 // summarize replays the selected region and asks the routed model for a
-// checkpoint summary framed as the final user message.
-func (deps *compactionDeps) summarize(ctx context.Context, state *sessionState, selection *surfaceRange, budget resolvedBudget) (*summaryOutcome, error) {
-	region := make([]gateway.Message, 0, len(selection.Seqs)+1)
+// checkpoint summary framed as the final user message. When the region does not
+// fit the local window in one request, it falls back to bounded staged
+// (chunked map-reduce) summarization and reports the calls it made.
+func (deps *compactionDeps) summarize(ctx context.Context, state *sessionState, selection *surfaceRange, budget resolvedBudget) (*summaryOutcome, *StagedReport, error) {
+	regions := make([]gateway.Message, 0, len(selection.Seqs))
 	for index := selection.StartIdx; index <= selection.EndIdx; index++ {
 		node := state.surface[index]
 		if node.Kind == "system/message" || len(node.Message.Content) == 0 {
 			continue
 		}
-		region = append(region, node.Message)
+		regions = append(regions, node.Message)
 	}
-	region = append(region, gateway.Message{
-		Role:    "user",
-		Content: []gateway.ContentBlock{{Type: "text", Text: compactionInstruction}},
-	})
-	maxTokens := deps.maxSummaryTokens
+	if len(regions) == 0 {
+		return nil, nil, errors.New("compact: the selected region has no model-visible messages; nothing was written")
+	}
 	request := gateway.Request{
-		Model:     deps.model,
-		System:    deps.systemPrompt,
-		Messages:  region,
+		Model:  deps.model,
+		System: deps.systemPrompt,
+		Messages: append(append([]gateway.Message{}, regions...), gateway.Message{
+			Role:    "user",
+			Content: []gateway.ContentBlock{{Type: "text", Text: compactionInstruction}},
+		}),
 		Tools:     deps.tools,
-		MaxTokens: maxTokens,
+		MaxTokens: deps.maxSummaryTokens,
 		Effort:    deps.effort,
 	}
 	// The summarization call is the same local server, so it needs the same
 	// preflight. Its input is the content that must be summarized, so it only
-	// trims tool-result bodies; if the region still does not fit, the run fails
-	// cleanly here instead of sending the server a prompt it will reject.
+	// trims tool-result bodies; if the region still does not fit, the one-shot
+	// request cannot be made and the staged fallback takes over.
+	var oneShotErr error
 	if deps.local && budget.Window > 0 {
 		prepared, _, preflightErr := prepareLocalRequest(ctx, &request, budget.Window, deps.tokenCounter, preflightPolicy{
 			keepLastMessage: true,
 			trimHistory:     false,
 		})
 		if preflightErr != nil {
-			return nil, fmt.Errorf("compact: %w", preflightErr)
+			oneShotErr = preflightErr
+		} else {
+			request = *prepared
 		}
-		request = *prepared
+	}
+	if oneShotErr != nil {
+		return deps.summarizeStaged(ctx, regions, budget.Window, oneShotErr)
 	}
 	result, err := deps.client.Stream(ctx, request, func(gateway.StreamChunk) error { return nil })
 	if err != nil {
-		return nil, fmt.Errorf("compact: summarization call failed: %w", err)
+		return nil, nil, fmt.Errorf("compact: summarization call failed: %w", err)
 	}
+	outcome, err := deps.settleSummary(result)
+	if err != nil {
+		return nil, nil, err
+	}
+	outcome.capTokens = deps.maxSummaryTokens
+	return outcome, nil, nil
+}
+
+// settleSummary validates one settled summarization result and projects it onto
+// durable blocks. A max-tokens or failed finish is refused: an incomplete
+// checkpoint must never be written.
+func (deps *compactionDeps) settleSummary(result *gateway.Result) (*summaryOutcome, error) {
 	if result == nil {
 		return nil, errors.New("compact: summarization returned no result")
 	}
@@ -647,7 +681,9 @@ func (deps *compactionDeps) commit(writer *journal.Writer, state *sessionState, 
 		"provider":           deps.provider,
 		"model":              deps.model,
 	}
-	if deps.maxSummaryTokens > 0 {
+	if capTokens := summary.capTokens; capTokens > 0 {
+		summaryData["maxTokens"] = capTokens
+	} else if deps.maxSummaryTokens > 0 {
 		summaryData["maxTokens"] = deps.maxSummaryTokens
 	}
 	if summary.usage != nil {

@@ -77,8 +77,16 @@ a live DSH home or journal path is refused in every mode.
 A local summarizer below the 7B checkpoint-continuation tier is warned about in
 the report: the M8 soak measured a 1.5B model echoing the checkpoint instead of
 continuing the task (docs/M9-PREFLIGHT.md §3). A summarization call is
-preflighted against the local window before it is sent; if the selected region
-cannot fit, nothing is sent and the run fails cleanly.
+preflighted against the local window before it is sent. When the selected region
+does not fit the window in one request, the summary is produced in bounded
+stages instead: the region is split oldest-to-newest into window-sized chunks,
+each chunk becomes a partial handoff note, and the notes are merged
+(hierarchically when needed) into the single summary. The durable rows are
+unchanged -- one compaction bracket, one summary row, one checkpoint
+replacement -- and the JSON report gains a "staged" object with per-call
+tokens, wall, TTFT, prefill and decode rates. Progress lines are written to
+stderr. If even the chunked form cannot fit, nothing is sent and nothing is
+written.
 
 exit codes: 0 ok or policy no-op; 1 runtime/model failure; 2 usage/configuration;
             3 data/busy state (session not found, open turn, foreign bracket);
@@ -226,6 +234,17 @@ func runCompact(args []string, stdout, stderr io.Writer) int {
 		options.KeepSnapshots = int(parsed)
 	}
 	options.AllowSmallModel = flags.bools["allow-small-model"]
+	options.Progress = func(event chat.StagedEvent) {
+		if event.Done {
+			fmt.Fprintf(stderr, "[staged] %s %d/%d: %d tokens out in %.1f s (TTFT %.1f s, prefill %.1f tok/s, decode %.1f tok/s)\n",
+				event.Stage, event.Index, event.Total, event.OutputTokens,
+				float64(event.WallMillis)/1000, float64(event.TTFTMillis)/1000,
+				event.PrefillTokPS, event.DecodeTokPS)
+			return
+		}
+		fmt.Fprintf(stderr, "[staged] %s %d/%d: %d-token request\n",
+			event.Stage, event.Index, event.Total, event.RequestTokens)
+	}
 	if provider == local.LocalRouteName {
 		// The local summarization call runs against the same sidecar, so the
 		// pressure policy and the summarization preflight must use its real
@@ -328,6 +347,16 @@ func printCompactionReport(stdout io.Writer, report *chat.CompactionReport) {
 		printField(stdout, "restore-manifest", "sha256 "+report.RestorePoint.ManifestSHA256)
 		printField(stdout, "restore-journal", fmt.Sprintf("%s (sha256 %s, %d events, %d bytes)",
 			report.RestorePoint.JournalPath, report.RestorePoint.JournalSHA256, report.RestorePoint.EventCount, report.RestorePoint.JournalBytes))
+	}
+	if report.Staged != nil {
+		staged := report.Staged
+		printField(stdout, "staged", fmt.Sprintf("%d map + %d merge calls, %d merge round(s); region %d messages / %d tokens; window %d, per-call generation cap %d",
+			staged.MapCalls, staged.MergeCalls, staged.MergeRounds, staged.RegionMessages, staged.RegionTokens,
+			staged.Window, staged.GenerationCap))
+		if staged.Usage != nil {
+			printField(stdout, "staged-usage", fmt.Sprintf("%d input / %d output tokens aggregated over %d calls",
+				staged.Usage.InputTokens, staged.Usage.OutputTokens, len(staged.Calls)))
+		}
 	}
 	if report.Compaction != nil {
 		compaction := report.Compaction
