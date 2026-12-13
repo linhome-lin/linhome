@@ -275,6 +275,12 @@ between compacted summary + injected memory + fresh turns. The injection block
 built here is the natural place to carry those anchors; nothing about it assumes the
 transcript is unbounded.
 
+**Delivered by M6** on branch `lin/m6-compaction`: see
+[docs/M6-COMPACTION.md](M6-COMPACTION.md). The policy, the DSH-compatible compaction row
+sequence, the verified pre-compaction restore point, and the compacted-surface resume are
+implemented; the memory injection block stays in the rebuilt system prompt and therefore
+survives compaction (covered by `TestAutoCompactionKeepsMemoryInjection`).
+
 ---
 
 ## 6. How to rerun

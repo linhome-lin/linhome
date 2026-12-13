@@ -17,7 +17,11 @@ import (
 // permission/preset + sandbox/mode + approval/policy, session/title, native
 // request/header + request/context shapes, and the app's packed
 // assistant/message stream runs (absolute epoch-ms times).
-const Version = "0.5.0"
+// 0.5.0 (M5) added the read-only living-memory attachment (no journal change).
+// 0.6.0 (M6) writes the shipped v4 compaction sequence: compaction/start,
+// compaction/summary, the compact-checkpoint surface replacement, and
+// compaction/end (see docs/M6-COMPACTION.md).
+const Version = "0.6.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

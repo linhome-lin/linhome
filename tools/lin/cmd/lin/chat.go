@@ -84,6 +84,29 @@ options:
   --memory-inject-bytes <n>
                         cap for the injected memory block in bytes (default
                         4096; 0 disables injection)
+  --compact-auto        compact the context automatically at a turn boundary
+                        when the estimated request pressure reaches the
+                        threshold (manual compaction is "lin compact")
+  --compact-context-window <n>
+                        routed context window for the pressure estimate
+                        (default: the log's request/context row, else 1048576)
+  --compact-threshold-ratio <f>
+                        window fraction that triggers auto compaction
+                        (default 0.8)
+  --compact-headroom-tokens <n>
+                        pressure headroom below the window (default 65536)
+  --compact-retain-ratio <f>
+                        fraction of the message budget kept verbatim
+                        (default 0.16)
+  --compact-retain-tokens <n>
+                        absolute verbatim-tail budget (mutually exclusive with
+                        --compact-retain-ratio)
+  --compact-max-summary-tokens <n>
+                        generation cap for the summarization call (default:
+                        the headroom budget)
+  --compact-keep-snapshots <n>
+                        restore points kept under <home>/snapshots after a
+                        successful auto compaction (0 keeps all)
 
 For a non-loopback endpoint the API key is read from the DEEPSEEK_API_KEY
 environment variable only; it is never written to the journal, the workspace,
@@ -123,29 +146,37 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	jsonRequested := hasChatFlag(args, "json")
 	flags, err := parseFlags(args, map[string]flagSpec{
-		"home":                {kind: flagValue},
-		"workspace":           {kind: flagValue},
-		"model":               {kind: flagValue},
-		"provider":            {kind: flagValue},
-		"agent-preset":        {kind: flagValue},
-		"permission-preset":   {kind: flagValue},
-		"title":               {kind: flagValue},
-		"session-id":          {kind: flagValue},
-		"headless":            {kind: flagBool},
-		"json":                {kind: flagBool},
-		"max-turns":           {kind: flagValue},
-		"max-tokens":          {kind: flagValue},
-		"effort":              {kind: flagValue},
-		"base-url":            {kind: flagValue},
-		"local-cache-root":    {kind: flagValue},
-		"fallback-remote":     {kind: flagBool},
-		"fallback-base-url":   {kind: flagValue},
-		"fallback-model":      {kind: flagValue},
-		"cache-control":       {kind: flagBool},
-		"memory-db":           {kind: flagValue},
-		"memory-write":        {kind: flagBool},
-		"memory-space":        {kind: flagValue},
-		"memory-inject-bytes": {kind: flagValue},
+		"home":                       {kind: flagValue},
+		"workspace":                  {kind: flagValue},
+		"model":                      {kind: flagValue},
+		"provider":                   {kind: flagValue},
+		"agent-preset":               {kind: flagValue},
+		"permission-preset":          {kind: flagValue},
+		"title":                      {kind: flagValue},
+		"session-id":                 {kind: flagValue},
+		"headless":                   {kind: flagBool},
+		"json":                       {kind: flagBool},
+		"max-turns":                  {kind: flagValue},
+		"max-tokens":                 {kind: flagValue},
+		"effort":                     {kind: flagValue},
+		"base-url":                   {kind: flagValue},
+		"local-cache-root":           {kind: flagValue},
+		"fallback-remote":            {kind: flagBool},
+		"fallback-base-url":          {kind: flagValue},
+		"fallback-model":             {kind: flagValue},
+		"cache-control":              {kind: flagBool},
+		"memory-db":                  {kind: flagValue},
+		"memory-write":               {kind: flagBool},
+		"memory-space":               {kind: flagValue},
+		"memory-inject-bytes":        {kind: flagValue},
+		"compact-auto":               {kind: flagBool},
+		"compact-context-window":     {kind: flagValue},
+		"compact-threshold-ratio":    {kind: flagValue},
+		"compact-headroom-tokens":    {kind: flagValue},
+		"compact-retain-ratio":       {kind: flagValue},
+		"compact-retain-tokens":      {kind: flagValue},
+		"compact-max-summary-tokens": {kind: flagValue},
+		"compact-keep-snapshots":     {kind: flagValue},
 	})
 	if err != nil {
 		return chatUsageFailure(stdout, stderr, jsonRequested, err)
@@ -262,6 +293,11 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	} else if memorySpace != "" || flags.values["memory-inject-bytes"] != "" {
 		return fail(exitUsage, "--memory-space and --memory-inject-bytes need a memory store (--memory-db, or <home>/memory.sqlite3 when it exists)")
 	}
+	compact, compactErr := compactConfigFromFlags(flags)
+	if compactErr != nil {
+		return fail(exitUsage, compactErr.Error())
+	}
+	config.Compact = compact
 	if localRoute {
 		// Local telemetry and provenance: the journal records the runtime route
 		// name while the JSONL log carries the tokens/tok-s/TTFT numbers that a
@@ -472,6 +508,82 @@ func parseNonNegativeInteger(name, value string) (int64, error) {
 		return 0, usagef("option %s must be a non-negative integer (got %q)", name, value)
 	}
 	return number, nil
+}
+
+// compactConfigFromFlags builds the automatic compaction policy. The policy is
+// created when --compact-auto or any --compact-* option is present; without
+// --compact-auto nothing runs automatically (manual compaction is `lin compact`).
+func compactConfigFromFlags(flags *parsedFlags) (*chat.CompactConfig, error) {
+	compact := &chat.CompactConfig{
+		Auto: flags.bools["compact-auto"],
+		// Unset headroom means the DSH policy default; an explicit
+		// --compact-headroom-tokens value (including 0) overrides it below.
+		HeadroomTokens: chat.DefaultHeadroomTokens,
+	}
+	configured := compact.Auto
+	if value, present := flags.values["compact-context-window"]; present {
+		parsed, err := parsePositiveInteger("--compact-context-window", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.Window = int(parsed)
+		configured = true
+	}
+	if value, present := flags.values["compact-headroom-tokens"]; present {
+		parsed, err := parseNonNegativeInteger("--compact-headroom-tokens", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.HeadroomTokens = int(parsed)
+		configured = true
+	}
+	if value, present := flags.values["compact-retain-tokens"]; present {
+		parsed, err := parsePositiveInteger("--compact-retain-tokens", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.RetainTokens = int(parsed)
+		configured = true
+	}
+	if value, present := flags.values["compact-threshold-ratio"]; present {
+		parsed, err := parseRatio("--compact-threshold-ratio", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.ThresholdRatio = parsed
+		configured = true
+	}
+	if value, present := flags.values["compact-retain-ratio"]; present {
+		parsed, err := parseRatio("--compact-retain-ratio", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.RetainRatio = parsed
+		configured = true
+	}
+	if value, present := flags.values["compact-max-summary-tokens"]; present {
+		parsed, err := parsePositiveInteger("--compact-max-summary-tokens", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.MaxSummaryTokens = int(parsed)
+		configured = true
+	}
+	if value, present := flags.values["compact-keep-snapshots"]; present {
+		parsed, err := parseNonNegativeInteger("--compact-keep-snapshots", value)
+		if err != nil {
+			return nil, err
+		}
+		compact.KeepSnapshots = int(parsed)
+		configured = true
+	}
+	if !configured {
+		return nil, nil
+	}
+	if compact.RetainTokens > 0 && compact.RetainRatio > 0 {
+		return nil, usagef("--compact-retain-ratio and --compact-retain-tokens are mutually exclusive")
+	}
+	return compact, nil
 }
 
 // fileExists reports whether path is an existing regular file.

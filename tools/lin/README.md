@@ -1,8 +1,8 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module contains four milestones, the local-runtime owner and the M5 memory attachment on
-branch `lin/m5-memory` (tool version `0.5.0`):
+This module contains the milestones, the local-runtime owner, the M5 memory attachment, and the
+M6 context compaction/checkpoint layer on branch `lin/m6-compaction` (tool version `0.6.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -40,8 +40,18 @@ branch `lin/m5-memory` (tool version `0.5.0`):
   `--memory-db <copy>`) read-only, injects the block into the system prompt and adds a `memory`
   tool; writes need `--memory-write`. The live plugin database is refused in every mode — copies
   only. Evidence, driver tradeoff and the honest limits (hybrid ranking, jieba/stem tokenizer,
-  guard rules, patrol, compaction → M6) are in
+  guard rules, patrol) are in
   [docs/M5-MEMORY.md](../../docs/M5-MEMORY.md).
+- **M6 — context compaction and checkpoints.** `lin compact --session-id` condenses the old
+  model-visible span into a checkpoint summary and writes the shipped **DSH v4 compaction
+  sequence** (`compaction/start`, `compaction/summary`, a `compact-checkpoint`
+  `user/message` with `surfaceOp {op:"replace"}`, `compaction/end`), so either engine can
+  continue the session. A verified journal copy + manifest is taken under the workshop home
+  first; an unmatched bracket from a crash is repaired on the next run; `lin chat
+  --compact-auto` applies the same transaction at a turn boundary when the estimated
+  pressure reaches the configurable threshold (manual only by default). Evidence and limits:
+  [docs/M6-COMPACTION.md](../../docs/M6-COMPACTION.md); the offline DSH coexistence harness
+  is [`tools/m6/`](../m6/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -91,6 +101,7 @@ lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
                          [--allow-copy] [--allow-torn-tail]
 lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
+lin compact --session-id <id> [options]
 lin local <list|fetch|start|stop|status|test> [options]
 lin version
 ```
@@ -143,6 +154,14 @@ lin chat --home D:\lin-workshop\home
 | `--memory-write` | off | Open the attached store read-write and advertise the `memory` tool's `write` action (creates a fresh plugin schema when the file is absent). Without it the store is read-only and `memory write` returns `MEMORY_READ_ONLY`. |
 | `--memory-space <name>` | none | This window's own space: injection/search read it plus `global`, and writes are gated to it (plugin per-space gate; `brain`/`memory-organ` may write anywhere). |
 | `--memory-inject-bytes <n>` | 4096 | Hard cap for the injected memory block; `0` disables injection. |
+| `--compact-auto` | off | Compact the context automatically at a turn boundary when the estimated request pressure reaches the threshold. Manual compaction is `lin compact`. |
+| `--compact-context-window <n>` | last `request/context` row, else 1048576 | Routed context window for the pressure estimate. |
+| `--compact-threshold-ratio <f>` | 0.8 | Window fraction that triggers automatic compaction. |
+| `--compact-headroom-tokens <n>` | 65536 | Pressure headroom below the window (DSH policy default). |
+| `--compact-retain-ratio <f>` | 0.16 | Fraction of the message budget kept verbatim. |
+| `--compact-retain-tokens <n>` | — | Absolute verbatim-tail budget; mutually exclusive with `--compact-retain-ratio`. |
+| `--compact-max-summary-tokens <n>` | headroom budget | Generation cap for the summarization call. |
+| `--compact-keep-snapshots <n>` | 0 (keep all) | Pre-compaction restore points kept after a successful automatic compaction. |
 
 For a non-loopback endpoint the API key is read from **`DEEPSEEK_API_KEY` only**. It is never
 written to the journal, the workspace, tool subprocess environments, or logs; the gateway client
@@ -322,6 +341,11 @@ the journal on resume: `user/message`, `assistant/message` (with thinking signat
 `replayState`), and `tool/result` become Messages history, merged into valid alternating
 user/assistant turns with tool results placed before other user content.
 
+Compaction is part of context assembly (M6): replay folds the journal's `surfaceOp` markers, so a
+compacted session resumes from the **compacted surface** (system head → checkpoint node → retained
+tail) while every shadowed row stays in the log. The living-memory injection is rebuilt into the
+system prompt on every run, so it is never part of the compacted surface and survives compaction.
+
 ## Tools and the non-interactive approval policy
 
 Six native tools, model-visible under the same names as the live line: `pwsh`, `read`, `write`,
@@ -359,6 +383,7 @@ JSON object per line, events derived only from committed journal events:
 | `text` | `{type, text}` — one committed text block |
 | `tool_call` | `{type, callId, tool, input}` (input parsed, invalid JSON kept as text) |
 | `tool_result` | `{type, callId, status:"completed"\|"error", result, error?}` |
+| `compaction` | `{type:"compaction", sessionId, mode, dryRun, budget, selection?, restorePoint?, compaction?, recovered?, noOp, noOpReason?}` — the M6 report, bounded like every other event |
 | `error` | `{type, message}` — runner failure outside a turn |
 | `final` | `{type, sessionId, reason: <durable turn reason>\|null, text}` (not bounded) |
 
@@ -445,6 +470,69 @@ permission triple; no title → appends the fallback title citing the first huma
 rewrites a DSH-authored log's recorded permission/model state: the state-row backfill is skipped
 whenever the whole permission triple is present.
 
+## M6: context compaction and restore points
+
+`lin compact` condenses the old part of the model-visible surface into one checkpoint message and
+appends the shipped DSH v4 compaction sequence; the original rows stay in the journal and the
+checkpoint shadows them on the model-visible surface (`surfaceOp {op:"replace", startSeq, endSeq}`).
+The durable rows are exactly those of `packages/compaction/compaction/src/types.ts` and
+`packages/compaction/compaction-basic/src/region.ts` (see
+[docs/M6-COMPACTION.md](../../docs/M6-COMPACTION.md) for the contract citations):
+
+```text
+compaction/start    {compactionId, turn: null}
+compaction/summary  {compactionId, summary, shadowedRange{start,end}, shadowedSeqs,
+                     shadowedTokenCount, provider, model, maxTokens, usage, rawOutput}
+user/message        {role:"user", content:<framed checkpoint>, surface:{kind:"compact-checkpoint",
+                     compactionId}}   surfaceOp {op:"replace", startSeq, endSeq}
+compaction/end      {compactionId, turn: null}
+```
+
+```powershell
+# manual compaction (standalone turn:null bracket; needs an idle session)
+lin compact --session-id session-... --home D:\lin-workshop\home
+
+# measure/select only, machine-readable
+lin compact --session-id session-... --home D:\lin-workshop\home --dry-run --json
+
+# threshold-gated: no-op below the pressure gate
+lin compact --session-id session-... --home D:\lin-workshop\home --if-over-threshold `
+  --context-window 1048576 --headroom-tokens 65536
+
+# automatic in a chat run (turn-boundary, opt-in)
+lin chat --home D:\lin-workshop\home --session-id session-... --compact-auto
+```
+
+Policy: the window comes from `--context-window`, else the log's last `request/context` row, else
+1048576; `thresholdTokens = floor(min(window*0.8, window - reservedOutput - headroom))`,
+`retainTokens` defaults to `0.16 * (window - reservedOutput)`, and the summary generation cap
+defaults to the headroom. A manual run with no retain flags forces the minimal safe tail (like
+DSH's `compactNow`); `--retain-*` keeps more. `lin compact` is manual/forced unless
+`--if-over-threshold`; `lin chat` never compacts unless `--compact-auto`.
+
+Safety: before any compaction row, a verified copy of the session journal plus
+`manifest.json`/`manifest.sha256` is written under
+`<home>/snapshots/linhome-compaction/<UTC timestamp>-pre-compaction/`; a live home or journal path
+is refused (exit 4). A torn tail is repaired on open, an unmatched `compaction/start` is completed
+or aborted on the next run, and a failed/truncated/non-smaller summary writes no compaction rows.
+Rollback is a documented operator copy of the snapshot journal over the session journal (no writer
+holding the lease) followed by `lin journal verify --require-complete`; the Go test
+`TestManualCompactionRestorePointRollback` performs it and asserts a byte-identical restore.
+
+Coexistence: the shipped DSH reader (frame/checksum/seq + v4 relationship validation),
+`checkSessionLog`, `session-data-persisted`/`validateSessionLog`, `foldSurface`, and the shipped
+write handle all accept the compacted journal; the write handle continues it with a turn bracket.
+
+```powershell
+# from the repo root: build lin, write a mock session, compact it, drive the shipped DSH reader/writer
+& .\tools\m6\run-m6-drill.ps1
+
+# Go tests (offline; the DSH-reader test skips without Node/the installed app)
+cd tools\lin
+go test ./internal/chat -run 'TestManualCompaction|TestAuto|TestCompact|TestSurface' -v
+go test ./cmd/lin -run 'TestCompactCLI|TestChatAutoCompactCLI' -v
+```
+
 ## Local runtime owner (`lin local`)
 
 `internal/local` owns the runtime control plane designed in
@@ -529,19 +617,22 @@ The CUDA variant is registry data for the January GPU
 (`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA. The
 launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change.
 
-## What is not implemented in M1/M2/M3/M5
+## What is not implemented in M1/M2/M3/M5/M6
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
 and the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI
-styling, **compaction/checkpoint tools (M6)**, skills, schedules, jobs, subagents, web
+styling, skills, schedules, jobs, subagents, web
 search/fetch, images/attachments, and provider retries/backoff. The DSH journal interop drill and
 the cross-implementation lease drill were delivered in M2 (see
 [docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); the UI state/projection/stream layer was
 delivered in M3 (see [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md)); the living-memory
 attachment (read-only injection, `memory` tool, schema-compatible writes) was delivered in M5 (see
-[docs/M5-MEMORY.md](../../docs/M5-MEMORY.md)). What remains open is the live shared-home soak (a
-browser opening the session in the real web UI against a shared home), not the journal, presets,
-projections, write path, or lease, which are proven at module level.
+[docs/M5-MEMORY.md](../../docs/M5-MEMORY.md)); context compaction and pre-compaction restore
+points were delivered in M6 (see [docs/M6-COMPACTION.md](../../docs/M6-COMPACTION.md)) — manual
+and turn-boundary auto compaction, but no per-step pressure/overflow listener, no
+`compaction/prune`/image offload, and no separate summarization route. What remains open is the
+live shared-home soak (a browser opening the session in the real web UI against a shared home),
+not the journal, presets, projections, write path, or lease, which are proven at module level.
 
 ---
 
@@ -711,6 +802,12 @@ go test ./cmd/lin -run 'TestLocal|TestChatLocal|TestChatProviderLocal|TestChatFa
 go test ./internal/memory -v
 go test ./internal/chat -run Memory -v
 go test ./cmd/lin -run 'TestChatMemory' -v
+
+# M6 compaction tests (offline; the shipped-reader test skips without Node/the installed DSH)
+go test ./internal/chat -run 'TestManualCompaction|TestAuto|TestCompact|TestSurface|TestEstimate' -v
+go test ./cmd/lin -run 'TestCompactCLI|TestChatAutoCompactCLI' -v
+$env:DSH_APP='C:\Linhome\app'; $env:LINHOME_NODE='C:\Linhome\runtime\node.exe'
+go test ./internal/journal -run TestM6DSHReaderAcceptsCompactJournal -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -727,6 +824,14 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   nonzero; tool allowlist denial becomes a durable `APPROVAL_DENIED` tool result; the
   `--max-turns` bound fails the turn; JSON projection order/bounds; headless vs interactive
   plain output.
+- **compaction (`internal/chat`, M6):** the surface fold (append + positional replace, protected
+  head, tool pairing), the DSH fixed-density token estimator, manual compaction writing the exact
+  DSH row shapes/seqs/ranges/source references, gate no-op (no bytes, no model calls), automatic
+  turn-boundary compaction, crash recovery (orphan `compaction/start` + torn tail), memory
+  injection survival, restore-point manifest/copy verification, byte-identical rollback, live-path
+  refusal, and the CLI (`lin compact` human/JSON/dry-run/gated no-op/exit codes,
+  `lin chat --compact-auto`). The shipped-DSH-reader test drives
+  [`tools/m6/`](../m6/README.md) and skips without Node/the installed app.
 - **gateway:** request projection (path, auth headers, body fields, tool schemas, thinking/
   effort), SSE translation (thinking signatures, text, tool call deltas, cache usage), and
   classified failures (HTTP error, event ordering, invalid JSON, truncated stream, provider
@@ -785,9 +890,10 @@ tools/lin/
                                stream translator, usage/replay accounting
   internal/tools/              six native tools, workspace confinement, approval allowlist,
                                shell runner and environment scrub
-  internal/chat/               agent loop, context assembly, history replay, sinks (JSON/plain),
-                               session lifecycle and crash repair, M3 UI state rows + title +
-                               packed assistant stream
+  internal/chat/               agent loop, context assembly, history replay + surface fold, sinks
+                               (JSON/plain), session lifecycle and crash repair, M3 UI state rows +
+                               title + packed assistant stream, M6 compaction engine + DSH token
+                               budget + verified pre-compaction restore point
   internal/local/              pinned llama.cpp/GGUF registry, verified resume downloader,
                                loopback server launcher/supervisor, PID records + validated stop,
                                health probes, local turn telemetry

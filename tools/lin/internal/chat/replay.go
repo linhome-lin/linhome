@@ -6,92 +6,7 @@ import (
 	"strings"
 
 	"github.com/linhome/lin/internal/gateway"
-	"github.com/linhome/lin/internal/journal"
 )
-
-// sessionState is the reconstructed conversation state of a resumed journal.
-type sessionState struct {
-	nextTurn   int
-	systemSent bool
-	messages   []gateway.Message
-	openTurn   bool
-	openStep   int
-	lastTurn   int
-	// hasTitle reports that the log already carries a session/title row; the
-	// first turn then appends none.
-	hasTitle bool
-	// firstHumanSeq is the seq of the first human-authored user/message row
-	// (source.kind "user"), or -1 before one exists. A fallback title must cite it.
-	firstHumanSeq int64
-	// firstHumanText is the text of that first human row, used for the title fallback.
-	firstHumanText string
-}
-
-// replayEvents reconstructs the model-visible history and lifecycle counters
-// from the durable rows. It understands the shapes this harness writes; an
-// unrecognized row is skipped (forward compatibility), but a malformed known
-// row fails loudly rather than silently truncating history.
-func replayEvents(events []journal.RawEvent) (*sessionState, error) {
-	state := &sessionState{nextTurn: 1, firstHumanSeq: -1}
-	for _, event := range events {
-		switch event.Type {
-		case "turn/start":
-			var data struct {
-				Turn int `json:"turn"`
-			}
-			if err := json.Unmarshal(event.Data, &data); err != nil {
-				return nil, fmt.Errorf("resume: corrupt turn/start row: %w", err)
-			}
-			state.openTurn = true
-			state.lastTurn = data.Turn
-			if data.Turn >= state.nextTurn {
-				state.nextTurn = data.Turn + 1
-			}
-		case "step/start":
-			var data struct {
-				Step int `json:"step"`
-			}
-			if err := json.Unmarshal(event.Data, &data); err != nil {
-				return nil, fmt.Errorf("resume: corrupt step/start row: %w", err)
-			}
-			state.openStep = data.Step
-		case "step/end":
-			state.openStep = 0
-		case "turn/end":
-			state.openTurn = false
-			state.openStep = 0
-		case "system/message":
-			state.systemSent = true
-		case "user/message":
-			message, err := replayUserMessage(event.Data)
-			if err != nil {
-				return nil, err
-			}
-			var data userEventData
-			if err := json.Unmarshal(event.Data, &data); err == nil &&
-				data.Source.Kind == "user" && state.firstHumanSeq < 0 {
-				state.firstHumanSeq = event.Seq
-				state.firstHumanText = textOfDurableBlocks(data.Content)
-			}
-			state.messages = append(state.messages, message)
-		case "session/title":
-			state.hasTitle = true
-		case "assistant/message":
-			message, err := replayAssistantMessage(event.Data)
-			if err != nil {
-				return nil, err
-			}
-			state.messages = append(state.messages, message)
-		case "tool/result":
-			message, err := replayToolResult(event.Data)
-			if err != nil {
-				return nil, err
-			}
-			state.messages = append(state.messages, message)
-		}
-	}
-	return state, nil
-}
 
 // userEventData is a durable user/message payload.
 type userEventData struct {
@@ -112,6 +27,13 @@ type messageSource struct {
 	Form        string `json:"form,omitempty"`
 	CallID      string `json:"callId,omitempty"`
 	ReplayState any    `json:"replayState,omitempty"`
+	// CompactionID correlates a compaction checkpoint user message with its
+	// compaction/start..compaction/end bracket (the app's
+	// `compact-checkpoint` message source).
+	CompactionID string `json:"compactionId,omitempty"`
+	// SourceCommandID names the manual command that started the compaction,
+	// when one did.
+	SourceCommandID string `json:"sourceCommandId,omitempty"`
 }
 
 // messageContentBlock is one durable model-visible content block.
@@ -158,11 +80,9 @@ type toolResultEventData struct {
 	} `json:"error,omitempty"`
 }
 
-func replayUserMessage(raw json.RawMessage) (gateway.Message, error) {
-	var data userEventData
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return gateway.Message{}, fmt.Errorf("resume: corrupt user/message row: %w", err)
-	}
+// deriveUserMessage derives the model-visible message of a durable user/message
+// payload. Only text blocks reach the wire.
+func deriveUserMessage(data userEventData) (gateway.Message, error) {
 	message := gateway.Message{Role: "user"}
 	for _, block := range data.Content {
 		if block.Type == "text" {
@@ -187,11 +107,9 @@ func textOfDurableBlocks(blocks []messageContentBlock) string {
 	return builder.String()
 }
 
-func replayAssistantMessage(raw json.RawMessage) (gateway.Message, error) {
-	var data assistantEventData
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return gateway.Message{}, fmt.Errorf("resume: corrupt assistant/message row: %w", err)
-	}
+// deriveAssistantMessage derives the model-visible assistant message from one
+// durable assistant/message payload.
+func deriveAssistantMessage(data assistantEventData) (gateway.Message, error) {
 	signatures := replaySignatures(data.Message.Source.ReplayState)
 	message := gateway.Message{Role: "assistant"}
 	for index, block := range data.Message.Content {
@@ -241,11 +159,9 @@ func replaySignatures(replayState any) []string {
 	return signatures
 }
 
-func replayToolResult(raw json.RawMessage) (gateway.Message, error) {
-	var data toolResultEventData
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return gateway.Message{}, fmt.Errorf("resume: corrupt tool/result row: %w", err)
-	}
+// deriveToolResultMessage derives the wire message of one durable tool/result
+// payload: a user-role message holding the tool_result block.
+func deriveToolResultMessage(data toolResultEventData) (gateway.Message, error) {
 	var text strings.Builder
 	for _, block := range data.Message.Content {
 		if block.Type == "text" {

@@ -94,9 +94,54 @@ type Config struct {
 	// block goes into the system prompt and the `memory` tool is added to the
 	// tool set. Nil leaves the harness memoryless.
 	Memory *MemoryConfig
+	// Compact enables context compaction. Nil leaves the session without a
+	// compaction policy; the manual transaction stays available as
+	// `lin compact --session-id`.
+	Compact *CompactConfig
 	// Out and ErrOut are used by the default plain sink and diagnostics.
 	Out    io.Writer
 	ErrOut io.Writer
+}
+
+// CompactConfig configures context compaction.
+//
+// Manual compaction is always available; Auto additionally runs the same
+// transaction at a turn boundary when the estimated request pressure reaches
+// the threshold. Defaults follow the shipped compaction-basic policy
+// (threshold ratio 0.8 of the window, 65536 headroom tokens, 0.16 retained
+// tail); the window comes from the log's request/context row unless set here.
+type CompactConfig struct {
+	// Auto compacts automatically at a turn boundary when over threshold.
+	Auto bool
+	// Window overrides the routed context window in tokens.
+	Window int
+	// ThresholdRatio is the fraction of the window that triggers auto compaction.
+	ThresholdRatio float64
+	// HeadroomTokens is the pressure headroom below the window.
+	HeadroomTokens int
+	// RetainRatio is the fraction of the message budget kept verbatim.
+	RetainRatio float64
+	// RetainTokens is an absolute verbatim-tail budget; it wins over RetainRatio.
+	RetainTokens int
+	// MaxSummaryTokens caps the summarization generation; 0 uses the headroom.
+	MaxSummaryTokens int
+	// KeepSnapshots rotates restore points; 0 keeps every snapshot.
+	KeepSnapshots int
+}
+
+// budgetSpec projects the chat config onto the shared compaction policy.
+func (config *CompactConfig) budgetSpec(reservedOutput int) BudgetSpec {
+	if config == nil {
+		return BudgetSpec{ReservedOutput: reservedOutput}
+	}
+	return BudgetSpec{
+		Window:         config.Window,
+		ReservedOutput: reservedOutput,
+		HeadroomTokens: config.HeadroomTokens,
+		ThresholdRatio: config.ThresholdRatio,
+		RetainRatio:    config.RetainRatio,
+		RetainTokens:   config.RetainTokens,
+	}
 }
 
 // MemoryConfig attaches one dsh-living-memory SQLite store to a chat run.
@@ -418,6 +463,22 @@ func normalizeConfig(config Config) (Config, error) {
 			return Config{}, fmt.Errorf("chat: --title is empty after normalization")
 		}
 	}
+	if config.Compact != nil {
+		clone := *config.Compact
+		if clone.Window < 0 || clone.HeadroomTokens < 0 || clone.MaxSummaryTokens < 0 || clone.KeepSnapshots < 0 || clone.RetainTokens < 0 {
+			return Config{}, errors.New("chat: compaction token budgets must be non-negative")
+		}
+		if clone.ThresholdRatio < 0 || clone.ThresholdRatio > 1 {
+			return Config{}, errors.New("chat: compact threshold ratio must be in (0,1]")
+		}
+		if clone.RetainRatio < 0 || clone.RetainRatio >= 1 {
+			return Config{}, errors.New("chat: compact retain ratio must be in [0,1)")
+		}
+		if clone.RetainTokens > 0 && clone.RetainRatio > 0 {
+			return Config{}, errors.New("chat: compact retain ratio and retain tokens are mutually exclusive")
+		}
+		config.Compact = &clone
+	}
 	return config, nil
 }
 
@@ -660,6 +721,13 @@ func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
 			runner.sink.Error(err.Error())
 		}
 		return Outcome{SessionID: runner.SessionID(), Reason: reason, Err: err}
+	}
+	// Automatic compaction runs at the turn boundary as a standalone bracket
+	// between turns; the manual transaction uses the same code with the
+	// threshold off. A compaction failure is reported but never fails the user's
+	// turn: the durable journal is left consistent either way.
+	if runner.config.Compact != nil && runner.config.Compact.Auto {
+		runner.autoCompact(ctx)
 	}
 	turn := runner.state.nextTurn
 	runner.state.nextTurn++

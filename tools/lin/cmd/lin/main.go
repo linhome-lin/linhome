@@ -33,6 +33,7 @@ usage:
                            [--allow-copy] [--allow-torn-tail]
   lin journal stitch <archive-dir> --out <file>
   lin chat [options] [task words...]
+  lin compact --session-id <id> [options]
   lin local <list|fetch|start|stop|status|test> [options]
   lin version
 
@@ -125,6 +126,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runJournal(args[1:], stdout, stderr)
 	case "chat":
 		return runChat(args[1:], stdin, stdout, stderr)
+	case "compact":
+		return runCompact(args[1:], stdout, stderr)
 	case "local":
 		return runLocal(args[1:], stdout, stderr)
 	default:
