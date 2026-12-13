@@ -249,3 +249,52 @@ func TestInvalidToolArgumentsAndUnknownTool(t *testing.T) {
 		t.Fatalf("unknown tool = %+v", unknown)
 	}
 }
+
+func TestRegistryExtensionTools(t *testing.T) {
+	registry := newTestRegistry(t)
+	native := len(registry.Schemas())
+	executed := 0
+	registry.AddExtension(Extension{
+		Schema: Schema{Name: "memory", Description: "test extension", Parameters: objectSchema(map[string]any{})},
+		Execute: func(_ context.Context, arguments string) Result {
+			executed++
+			return Result{Text: "extension:" + arguments}
+		},
+	})
+	if got, want := len(registry.Schemas()), native+1; got != want {
+		t.Fatalf("schemas = %d, want %d", got, want)
+	}
+	if extensions := registry.Extensions(); len(extensions) != 1 || extensions[0].Schema.Name != "memory" {
+		t.Fatalf("extensions = %+v", extensions)
+	}
+	result := registry.Execute(context.Background(), "memory", `{"x":1}`)
+	if result.IsError || result.Text != `extension:{"x":1}` {
+		t.Fatalf("extension result = %+v", result)
+	}
+	if executed != 1 {
+		t.Fatalf("extension executed %d times", executed)
+	}
+	// Unknown tools still fail even with an extension registry.
+	unknown := registry.Execute(context.Background(), "nope", `{}`)
+	if !unknown.IsError || unknown.ErrorCode != "UNKNOWN_TOOL" {
+		t.Fatalf("unknown tool result = %+v", unknown)
+	}
+	// A duplicate name is a startup programming error, not a silent shadow.
+	duplicate := func() {
+		registry.AddExtension(Extension{
+			Schema:  Schema{Name: "memory"},
+			Execute: func(context.Context, string) Result { return Result{} },
+		})
+	}
+	assertPanic(t, "duplicate extension name", duplicate)
+}
+
+func assertPanic(t *testing.T, name string, fn func()) {
+	t.Helper()
+	defer func() {
+		if recover() == nil {
+			t.Fatalf("%s did not panic", name)
+		}
+	}()
+	fn()
+}

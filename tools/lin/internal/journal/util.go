@@ -17,7 +17,7 @@ import (
 // permission/preset + sandbox/mode + approval/policy, session/title, native
 // request/header + request/context shapes, and the app's packed
 // assistant/message stream runs (absolute epoch-ms times).
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

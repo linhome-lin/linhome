@@ -11,7 +11,7 @@ import (
 // maxInstructionsBytes bounds one AGENTS.md contribution to the system prompt.
 const maxInstructionsBytes = 24 << 10
 
-const harnessIdentity = `You are lin, the minimal Linhome workshop harness (M1). You run one isolated workshop session with a durable v4 journal, a DeepSeek model gateway, and six native tools: pwsh, read, write, edit, grep, glob.
+const harnessIdentity = `You are lin, the minimal Linhome workshop harness (M1). You run one isolated workshop session with a durable v4 journal, a DeepSeek model gateway, and six native tools: pwsh, read, write, edit, grep, glob. When a living-memory store is attached, a seventh tool named memory exposes its read-only actions (and write only when lin was started with --memory-write).
 
 Operating rules:
 - The workshop workspace is your only filesystem. Path tools are confined to it; shell commands run non-interactively under a read-oriented allowlist and are denied when they would mutate files, start processes, or use the network. A denied tool call is a boundary, not an obstacle to route around.
@@ -22,7 +22,7 @@ Operating rules:
 // buildSystemPrompt assembles the stable system prompt: fixed harness policy,
 // read-only workshop AGENTS.md files, then environment facts. It never writes
 // any file and never reads a live DSH home.
-func buildSystemPrompt(home, workspace, model string) string {
+func buildSystemPrompt(home, workspace, model string, injected ...string) string {
 	var builder strings.Builder
 	builder.WriteString(harnessIdentity)
 	builder.WriteString("\n\n")
@@ -40,6 +40,11 @@ func buildSystemPrompt(home, workspace, model string) string {
 	if workspaceInstructions != "" {
 		builder.WriteString("\nFrom the workshop workspace AGENTS.md (read-only):\n\n")
 		builder.WriteString(workspaceInstructions)
+		builder.WriteString("\n")
+	}
+	if len(injected) > 0 && strings.TrimSpace(injected[0]) != "" {
+		builder.WriteString("\n")
+		builder.WriteString(injected[0])
 		builder.WriteString("\n")
 	}
 	builder.WriteString("\n## Environment\n\n")

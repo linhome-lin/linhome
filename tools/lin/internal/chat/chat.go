@@ -21,6 +21,7 @@ import (
 	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
 	"github.com/linhome/lin/internal/local"
+	"github.com/linhome/lin/internal/memory"
 	"github.com/linhome/lin/internal/tools"
 )
 
@@ -89,9 +90,29 @@ type Config struct {
 	// time, TTFT, tokens per second, costUsd 0). Nil disables local telemetry;
 	// it is only written while the local route is active.
 	Local *LocalTelemetry
+	// Memory attaches one read-only living-memory store: a compact injection
+	// block goes into the system prompt and the `memory` tool is added to the
+	// tool set. Nil leaves the harness memoryless.
+	Memory *MemoryConfig
 	// Out and ErrOut are used by the default plain sink and diagnostics.
 	Out    io.Writer
 	ErrOut io.Writer
+}
+
+// MemoryConfig attaches one dsh-living-memory SQLite store to a chat run.
+type MemoryConfig struct {
+	// Path is the database file. The live plugin path is refused; point it at a
+	// copy or at the workshop home's own store.
+	Path string
+	// Write opens the store read-write and enables the tool's write action.
+	// Without it every open is read-only and `memory write` returns an error.
+	Write bool
+	// Space is the window's own space for injection filtering and the write
+	// space gate. Empty means "no caller space" (all spaces for injection, any
+	// known space for writes).
+	Space string
+	// InjectMaxBytes caps the prompt block; 0 disables injection.
+	InjectMaxBytes int
 }
 
 // FallbackRoute is the remote route selected when the local health probe fails.
@@ -133,6 +154,7 @@ type Runner struct {
 	sink         Sink
 	systemPrompt string
 	state        *sessionState
+	memoryStore  *memory.Store
 	closed       bool
 }
 
@@ -256,8 +278,57 @@ func New(config Config) (*Runner, error) {
 		}
 		runner.state.hasTitle = true
 	}
+	if err := runner.attachMemory(normalized.Memory); err != nil {
+		writer.Close()
+		return nil, err
+	}
 	sink.Session(writer.SessionID(), normalized.Workspace)
 	return runner, nil
+}
+
+// attachMemory opens the configured living-memory store, appends its compact
+// injection block to the system prompt, and registers the `memory` tool. The
+// store is opened read-only unless MemoryConfig.Write is set; memory.Open itself
+// refuses the live plugin path in both modes.
+func (runner *Runner) attachMemory(config *MemoryConfig) error {
+	if config == nil {
+		return nil
+	}
+	if strings.TrimSpace(config.Path) == "" {
+		return errors.New("chat: memory path is empty")
+	}
+	sessionID := runner.SessionID()
+	store, err := memory.Open(memory.Options{
+		Path:      config.Path,
+		ReadWrite: config.Write,
+		OwnSpace:  config.Space,
+		SessionID: sessionID,
+	})
+	if err != nil {
+		return fmt.Errorf("chat: %w", err)
+	}
+	runner.memoryStore = store
+	if config.InjectMaxBytes != 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		injection, err := store.BuildInjection(ctx, memory.InjectOptions{
+			Space:      config.Space,
+			BoardSID:   sessionID,
+			MaxBytes:   config.InjectMaxBytes,
+			AllowWrite: config.Write,
+		})
+		if err != nil {
+			_ = store.Close()
+			runner.memoryStore = nil
+			return fmt.Errorf("chat: memory injection: %w", err)
+		}
+		if injection.Text != "" {
+			runner.systemPrompt += "\n\n" + injection.Text
+		}
+	}
+	tool := memory.NewTool(store, config.Write)
+	runner.tools.AddExtension(memoryToolExtension(tool))
+	return nil
 }
 
 func normalizeConfig(config Config) (Config, error) {
@@ -326,6 +397,18 @@ func normalizeConfig(config Config) (Config, error) {
 	}
 	if err := validatePermissionPreset(config.PermissionPreset); err != nil {
 		return Config{}, fmt.Errorf("chat: %w", err)
+	}
+	if config.Memory != nil {
+		clone := *config.Memory
+		clone.Path = strings.TrimSpace(clone.Path)
+		if clone.Path == "" {
+			return Config{}, errors.New("chat: memory path is empty")
+		}
+		clone.Space = strings.TrimSpace(clone.Space)
+		if clone.InjectMaxBytes < 0 {
+			return Config{}, errors.New("chat: memory injection cap must be zero or positive")
+		}
+		config.Memory = &clone
 	}
 	if config.Title != "" {
 		// Mirror the shipped rename path: sanitize, truncate to the base bundle's
@@ -435,7 +518,13 @@ func (runner *Runner) Close() error {
 		return nil
 	}
 	runner.closed = true
-	return runner.writer.Close()
+	writerErr := runner.writer.Close()
+	if runner.memoryStore != nil {
+		if memoryErr := runner.memoryStore.Close(); memoryErr != nil && writerErr == nil {
+			writerErr = memoryErr
+		}
+	}
+	return writerErr
 }
 
 // healInterruptedTurn appends the synthetic closers for a turn that never

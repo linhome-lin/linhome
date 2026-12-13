@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
 	"github.com/linhome/lin/internal/local"
+	"github.com/linhome/lin/internal/memory"
 )
 
 const chatUsage = `lin chat — M1 workshop chat (isolated home, v4 journal, DeepSeek Messages wire)
@@ -69,6 +71,19 @@ options:
   --fallback-model <id> model id for --fallback-remote (default: deepseek-flash)
   --cache-control       send explicit prompt-cache breakpoints (off by default;
                         the endpoint caches the stable prefix server-side)
+  --memory-db <path>    dsh-living-memory SQLite store to attach read-only
+                        (default: <home>/memory.sqlite3 when that file exists).
+                        The live plugin store under ~/.dsh is refused in every
+                        mode: point this at a copy or at the workshop home's own
+                        store.
+  --memory-write        open the store read-write and enable the memory tool's
+                        write action (creates a fresh schema when the file does
+                        not exist yet)
+  --memory-space <name> this window's own space: injection reads it plus
+                        "global", and writes are gated to it
+  --memory-inject-bytes <n>
+                        cap for the injected memory block in bytes (default
+                        4096; 0 disables injection)
 
 For a non-loopback endpoint the API key is read from the DEEPSEEK_API_KEY
 environment variable only; it is never written to the journal, the workspace,
@@ -85,6 +100,14 @@ turn and an unhealthy sidecar sends that turn to the remote route; without it a
 failed probe fails the turn. A turn that already produced tool calls is never
 replayed on another route.
 
+The living-memory attachment (--memory-db, or <home>/memory.sqlite3 when it
+exists) is read-only by default: lin injects a compact memory block (core
+entries, open todos, recent rows, this session's board, graph anchors) into the
+system prompt and adds a memory tool with search/get/timeline/stats/board
+actions. --memory-write additionally opens the store for writing and advertises
+the tool's write action. The plugin's live database is never opened by lin —
+copy it first; a copied real store is a read-only compatibility fixture.
+
 home safety: the workshop home must not overlap the live DSH home (DSH_HOME) or
 this line's live home (C:\Linhome\home). Tools are confined to the workspace and
 shell commands run non-interactively under a read-oriented approval allowlist.
@@ -100,25 +123,29 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	jsonRequested := hasChatFlag(args, "json")
 	flags, err := parseFlags(args, map[string]flagSpec{
-		"home":              {kind: flagValue},
-		"workspace":         {kind: flagValue},
-		"model":             {kind: flagValue},
-		"provider":          {kind: flagValue},
-		"agent-preset":      {kind: flagValue},
-		"permission-preset": {kind: flagValue},
-		"title":             {kind: flagValue},
-		"session-id":        {kind: flagValue},
-		"headless":          {kind: flagBool},
-		"json":              {kind: flagBool},
-		"max-turns":         {kind: flagValue},
-		"max-tokens":        {kind: flagValue},
-		"effort":            {kind: flagValue},
-		"base-url":          {kind: flagValue},
-		"local-cache-root":  {kind: flagValue},
-		"fallback-remote":   {kind: flagBool},
-		"fallback-base-url": {kind: flagValue},
-		"fallback-model":    {kind: flagValue},
-		"cache-control":     {kind: flagBool},
+		"home":                {kind: flagValue},
+		"workspace":           {kind: flagValue},
+		"model":               {kind: flagValue},
+		"provider":            {kind: flagValue},
+		"agent-preset":        {kind: flagValue},
+		"permission-preset":   {kind: flagValue},
+		"title":               {kind: flagValue},
+		"session-id":          {kind: flagValue},
+		"headless":            {kind: flagBool},
+		"json":                {kind: flagBool},
+		"max-turns":           {kind: flagValue},
+		"max-tokens":          {kind: flagValue},
+		"effort":              {kind: flagValue},
+		"base-url":            {kind: flagValue},
+		"local-cache-root":    {kind: flagValue},
+		"fallback-remote":     {kind: flagBool},
+		"fallback-base-url":   {kind: flagValue},
+		"fallback-model":      {kind: flagValue},
+		"cache-control":       {kind: flagBool},
+		"memory-db":           {kind: flagValue},
+		"memory-write":        {kind: flagBool},
+		"memory-space":        {kind: flagValue},
+		"memory-inject-bytes": {kind: flagValue},
 	})
 	if err != nil {
 		return chatUsageFailure(stdout, stderr, jsonRequested, err)
@@ -207,6 +234,33 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		PermissionPreset: flags.values["permission-preset"],
 		Title:            flags.values["title"],
 		CacheControl:     flags.bools["cache-control"],
+	}
+	memoryPath := strings.TrimSpace(flags.values["memory-db"])
+	memoryWrite := flags.bools["memory-write"]
+	memorySpace := strings.TrimSpace(flags.values["memory-space"])
+	injectBytes := memory.DefaultInjectMaxBytes
+	if value, present := flags.values["memory-inject-bytes"]; present {
+		parsed, parseErr := parseNonNegativeInteger("--memory-inject-bytes", value)
+		if parseErr != nil {
+			return fail(exitUsage, parseErr.Error())
+		}
+		injectBytes = int(parsed)
+	}
+	if memoryPath == "" {
+		candidate := filepath.Join(home, "memory.sqlite3")
+		if memoryWrite || fileExists(candidate) {
+			memoryPath = candidate
+		}
+	}
+	if memoryPath != "" {
+		config.Memory = &chat.MemoryConfig{
+			Path:           memoryPath,
+			Write:          memoryWrite,
+			Space:          memorySpace,
+			InjectMaxBytes: injectBytes,
+		}
+	} else if memorySpace != "" || flags.values["memory-inject-bytes"] != "" {
+		return fail(exitUsage, "--memory-space and --memory-inject-bytes need a memory store (--memory-db, or <home>/memory.sqlite3 when it exists)")
 	}
 	if localRoute {
 		// Local telemetry and provenance: the journal records the runtime route
@@ -409,4 +463,19 @@ func hasChatFlag(args []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// parseNonNegativeInteger parses a zero-or-positive integer option.
+func parseNonNegativeInteger(name, value string) (int64, error) {
+	number, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || number < 0 {
+		return 0, usagef("option %s must be a non-negative integer (got %q)", name, value)
+	}
+	return number, nil
+}
+
+// fileExists reports whether path is an existing regular file.
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }

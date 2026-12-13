@@ -1,8 +1,8 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
-This module contains four milestones plus the local-runtime owner on branch `lin/local-go` (tool
-version `0.4.0`):
+This module contains four milestones, the local-runtime owner and the M5 memory attachment on
+branch `lin/m5-memory` (tool version `0.5.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -33,6 +33,15 @@ version `0.4.0`):
   --provider local` adds the local route to the session journal (`local-llama-cpp`), one
   latency/cost telemetry line per model call (`costUsd: 0`, tokens, wall time, TTFT, tokens/s), and
   an opt-in `--fallback-remote` policy.
+- **M5 — memory and context.** `internal/memory` is a pure-Go (CGO-free) client for the line's
+  `dsh-living-memory` SQLite store: read-only by default, schema-compatible with the shipped
+  plugin (FTS5 triggers included), search/timeline/get plus a compact capped injection block, and
+  one write action the plugin can still read. `lin chat` attaches `<home>/memory.sqlite3` (or
+  `--memory-db <copy>`) read-only, injects the block into the system prompt and adds a `memory`
+  tool; writes need `--memory-write`. The live plugin database is refused in every mode — copies
+  only. Evidence, driver tradeoff and the honest limits (hybrid ranking, jieba/stem tokenizer,
+  guard rules, patrol, compaction → M6) are in
+  [docs/M5-MEMORY.md](../../docs/M5-MEMORY.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -65,9 +74,13 @@ go build -o lin.exe .\cmd\lin     # Windows
 go build -o lin     ./cmd/lin     # POSIX
 ```
 
-Dependencies: Go standard library plus `github.com/klauspost/compress/zstd` (vendored, so the
-build works without network). The vendored decoder validates each frame's checksum and decodes
-independently framed append batches; the writer uses the same library to emit checksummed frames.
+Dependencies: the Go standard library, `github.com/klauspost/compress/zstd` (journal frames) and
+`modernc.org/sqlite` (M5 memory, pure Go / no CGO). **The module no longer vendors its
+dependencies**: the SQLite driver's generated Go translation is ~130 MB of sources, which would
+balloon the repository for no runtime benefit, so `go.sum` pins exact hashes instead. A fresh
+checkout needs one `go mod download` (network) and is fully offline afterwards; M5's driver
+tradeoff (CGO-free portability vs the large generated module and slower raw throughput) is
+documented in [docs/M5-MEMORY.md](../../docs/M5-MEMORY.md).
 
 ## Commands
 
@@ -126,11 +139,46 @@ lin chat --home D:\lin-workshop\home
 | `--fallback-base-url <url>` | `$DEEPSEEK_BASE_URL`, else the shipped endpoint | Remote Messages root for `--fallback-remote`. |
 | `--fallback-model <id>` | `deepseek-flash` | Remote model id for `--fallback-remote`. |
 | `--cache-control` | off | Send explicit `cache_control: ephemeral` breakpoints (system block + last tool). Off by default because the endpoint caches the stable prefix server-side and the app's adapter sends none. |
+| `--memory-db <path>` | `<home>/memory.sqlite3` when present | `dsh-living-memory` SQLite store to attach **read-only**. The live plugin store (`$DSH_HOME`/`~/.dsh`/`C:\Linhome`) is refused in every mode: pass a copy or a store inside the workshop home. |
+| `--memory-write` | off | Open the attached store read-write and advertise the `memory` tool's `write` action (creates a fresh plugin schema when the file is absent). Without it the store is read-only and `memory write` returns `MEMORY_READ_ONLY`. |
+| `--memory-space <name>` | none | This window's own space: injection/search read it plus `global`, and writes are gated to it (plugin per-space gate; `brain`/`memory-organ` may write anywhere). |
+| `--memory-inject-bytes <n>` | 4096 | Hard cap for the injected memory block; `0` disables injection. |
 
 For a non-loopback endpoint the API key is read from **`DEEPSEEK_API_KEY` only**. It is never
 written to the journal, the workspace, tool subprocess environments, or logs; the gateway client
 never prints it in errors. A loopback endpoint receives no authorization header at all: the local
 llama.cpp sidecar has no key, and the runtime is covered by [`docs/LOCAL-RUNTIME.md`](../../docs/LOCAL-RUNTIME.md).
+
+## Memory attachment (M5)
+
+`lin chat` can attach the line's living-memory store — the SQLite database the shipped
+`dsh-living-memory` plugin owns at `~/.dsh/dsh-living-memory/memory.sqlite3`. The default path is
+`<home>/memory.sqlite3` (so a workshop home can carry its own store); `--memory-db` points anywhere
+else. **The live plugin database is refused in every mode, read-only included** — copy it first:
+
+```powershell
+copy '<live home>\dsh-living-memory\memory.sqlite3*' D:\lin-workshop\home\
+lin chat --headless --json --home D:\lin-workshop\home "What did we decide about the memory contract?"
+
+# writing workshop memory (fresh schema created when the file is absent)
+lin chat --home D:\lin-workshop\home --memory-write --memory-space hand "remember: M5 landed"
+```
+
+Read-only attachment does two things:
+
+1. **Injects a compact block** into the system prompt (hard cap `--memory-inject-bytes`, default
+   4096): core/`essential` entries → open todos → recent rows → this session's board → graph
+   anchors. Status/expiry/space rules follow the plugin (active only, `valid_to` expiry, own space
+   plus `global`); the block is explicitly labelled reference-level data, not instructions.
+2. **Adds a `memory` tool**: `search` (FTS5 over the plugin index + one graph hop + LIKE fallback),
+   `get` (full row + entities + edges), `timeline`, `stats`, `board`. With `--memory-write` the
+   tool also offers `write`: one row with the plugin's required columns/checksum, source
+   anchoring, lifecycle/TTL fields, `essential`, `relatedIds` edges and `closeTargetId` closure.
+
+Compatibility and limits are the subject of [docs/M5-MEMORY.md](../../docs/M5-MEMORY.md); the
+important ones: no vector/PPR/rerank hybrid ranking, a Go approximation of jieba+Porter2
+tokenization on writes, no guard-rules engine, no nightly patrol, and no context compaction yet
+(M6).
 
 ## Home and workspace layout
 
@@ -481,17 +529,19 @@ The CUDA variant is registry data for the January GPU
 (`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA. The
 launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change.
 
-## What is not implemented in M1/M2/M3
+## What is not implemented in M1/M2/M3/M5
 
-Deliberately out of this slice (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list and
-the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI styling,
-compaction/checkpoint tools, memory injection, skills, schedules, jobs, subagents, web
+Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
+and the next milestone): interactive approvals/prompts (the allowlist denies instead), TUI
+styling, **compaction/checkpoint tools (M6)**, skills, schedules, jobs, subagents, web
 search/fetch, images/attachments, and provider retries/backoff. The DSH journal interop drill and
 the cross-implementation lease drill were delivered in M2 (see
 [docs/M2-COEXISTENCE.md](../../docs/M2-COEXISTENCE.md)); the UI state/projection/stream layer was
-delivered in M3 (see [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md)). What remains open is the
-live shared-home soak (a browser opening the session in the real web UI against a shared home),
-not the journal, presets, projections, write path, or lease, which are proven at module level.
+delivered in M3 (see [docs/M3-UI-RESUME.md](../../docs/M3-UI-RESUME.md)); the living-memory
+attachment (read-only injection, `memory` tool, schema-compatible writes) was delivered in M5 (see
+[docs/M5-MEMORY.md](../../docs/M5-MEMORY.md)). What remains open is the live shared-home soak (a
+browser opening the session in the real web UI against a shared home), not the journal, presets,
+projections, write path, or lease, which are proven at module level.
 
 ---
 
@@ -656,6 +706,11 @@ go test ./internal/chat -run 'TestStreamRecords|TestFallbackTitle|TestInitialSes
 go test ./internal/local -v
 go test ./internal/chat -run 'TestLocalRoute|TestHealthProbe|TestLocalTransport|TestHealthyLocal|TestTelemetryFailure' -v
 go test ./cmd/lin -run 'TestLocal|TestChatLocal|TestChatProviderLocal|TestChatFallback' -v
+
+# M5 memory tests (offline; the real-store copy tests skip when the live store is absent)
+go test ./internal/memory -v
+go test ./internal/chat -run Memory -v
+go test ./cmd/lin -run 'TestChatMemory' -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -676,6 +731,16 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   effort), SSE translation (thinking signatures, text, tool call deltas, cache usage), and
   classified failures (HTTP error, event ordering, invalid JSON, truncated stream, provider
   error event, invalid tool arguments, empty response).
+- **memory (`internal/memory`, M5):** fresh-schema creation and plugin DDL/tracer parity, FTS
+  trigger behaviour through the registered `legion_bigram`, search (space/expiry/fallback/graph
+  hop), timeline/get/board/stats, write validation + source/TTL/lifecycle/space-gate/duplicate
+  rules, edges + `closeTargetId`, injection section priority + hard byte cap + `{{`
+  neutralization, read-only refusal and byte-identical reads, live-path refusal in both modes,
+  and an **offline read of a copied real store** (counts, search, get, injection) plus a write
+  round-trip into a writable copy. Plugin compatibility is checked with an independent SQLite
+  implementation: Python `sqlite3` read-only (integrity, schemas, checksum shape, FTS `MATCH`)
+  and a simulated plugin open-write through the real trigger, plus `node:sqlite` read-back when
+  Node is installed. Real-store tests skip automatically when the live store is absent.
 - **local runtime (`internal/local`):** pinned registry values against the prototype, cache path
   layout + live-home refusals, loopback URL/port guards (5363 and privileged ports refused),
   resolver hop parsing and a redirected HEAD chain, resume download with a real `Range` request
@@ -726,7 +791,10 @@ tools/lin/
   internal/local/              pinned llama.cpp/GGUF registry, verified resume downloader,
                                loopback server launcher/supervisor, PID records + validated stop,
                                health probes, local turn telemetry
+  internal/memory/             M5 living-memory client: read-only store open + live-path fence,
+                               plugin schema detection/creation, FTS trigger tokenizer, search,
+                               timeline/get/board/stats, schema-compatible writes, capped
+                               prompt-injection block, model-facing tool dispatcher
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
-  vendor/github.com/klauspost/compress/zstd   vendored zstd
 ```

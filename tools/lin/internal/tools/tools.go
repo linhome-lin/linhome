@@ -34,9 +34,18 @@ type Result struct {
 
 // Registry executes the native tool set for one workspace.
 type Registry struct {
-	workspace string
-	policy    Policy
-	shell     shellProgram
+	workspace  string
+	policy     Policy
+	shell      shellProgram
+	extensions []Extension
+}
+
+// Extension is one extra tool attached to a Registry beyond the six native
+// workshop tools. It exists so a feature (the M5 memory tool) can be projected
+// onto the same tool protocol without teaching the filesystem preset about it.
+type Extension struct {
+	Schema  Schema
+	Execute func(ctx context.Context, arguments string) Result
 }
 
 // NewRegistry creates the native preset for an absolute workspace directory.
@@ -64,6 +73,29 @@ func NewRegistry(workspace string, policy Policy) (*Registry, error) {
 
 // Workspace returns the absolute workspace root.
 func (registry *Registry) Workspace() string { return registry.workspace }
+
+// AddExtension registers one extra tool. Extension names must not collide with
+// the native six or with an already-registered extension; a collision is a
+// programming error and panics at startup rather than shadowing a native tool at
+// call time.
+func (registry *Registry) AddExtension(extension Extension) {
+	if extension.Schema.Name == "" || extension.Execute == nil {
+		panic("tools: extension needs a schema name and an executor")
+	}
+	for _, schema := range registry.Schemas() {
+		if schema.Name == extension.Schema.Name {
+			panic("tools: duplicate tool name " + extension.Schema.Name)
+		}
+	}
+	registry.extensions = append(registry.extensions, extension)
+}
+
+// Extensions returns the registered extension schemas in registration order.
+func (registry *Registry) Extensions() []Extension {
+	out := make([]Extension, len(registry.extensions))
+	copy(out, registry.extensions)
+	return out
+}
 
 // Schemas returns the model-visible tool declarations in stable order.
 func (registry *Registry) Schemas() []Schema {
@@ -177,6 +209,9 @@ func (registry *Registry) Schemas() []Schema {
 			}, "pattern"),
 		},
 	}
+	for _, extension := range registry.extensions {
+		schemas = append(schemas, extension.Schema)
+	}
 	return schemas
 }
 
@@ -201,9 +236,18 @@ func (registry *Registry) Execute(ctx context.Context, name, arguments string) R
 	case "pwsh":
 		return registry.pwsh(ctx, args)
 	default:
+		for _, extension := range registry.extensions {
+			if extension.Schema.Name == name {
+				return extension.Execute(ctx, arguments)
+			}
+		}
 		return failed("UnknownTool", "UNKNOWN_TOOL", fmt.Sprintf("tool %q is not available in this workshop preset", name))
 	}
 }
+
+// CapText bounds one model-facing tool result to the shared 64 KiB budget. It is
+// exported for extension tools that build their own text.
+func CapText(text string) string { return capText(text) }
 
 // decodeArguments parses the model's raw argument object.
 func decodeArguments(raw string) (map[string]json.RawMessage, error) {
