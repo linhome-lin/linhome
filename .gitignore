@@ -82,3 +82,8 @@ native/system/test/bin/
 # room's isolated DSH home, logs, markers, and repair snapshots live here and are
 # never committed.
 /rooms/
+
+# M4 web drill (tools/m4/). The drill boots the shipped DSH web server against an
+# isolated temp home under this directory: sessions, profile, credential record,
+# logs, and captured HTTP evidence are artifacts, never source.
+/tmp-home/
