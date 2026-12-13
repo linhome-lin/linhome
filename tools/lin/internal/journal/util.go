@@ -24,7 +24,11 @@ import (
 // 0.7.0 (M7) added the native terminal UI (`lin tui`): same journal, same run
 // loop, same durable rows; the TUI reads the committed event stream and adds no
 // new durable shape (see docs/M7-TUI.md).
-const Version = "0.7.0"
+// 0.8.0 (M9) added the local-route context preflight (real /props window,
+// /tokenize counting, ordered trimming, clean CONTEXT_PREFLIGHT failures), the
+// model/selection backfill on resume, and the checkpoint-continuation framing
+// and small-model tier warnings (see docs/M9-PREFLIGHT.md).
+const Version = "0.8.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

@@ -241,14 +241,18 @@ planned GPU, cap `--max-tokens` well below the context, and count tokens through
 `--jinja` on, and pin a model whose template supports tool calls if the agent loop matters (the
 measured 1.5B Qwen2.5 template does).
 
-Context limits (designed, still open in `lin/local-go`): the supervisor should read `/props` for
-the server's `n_ctx` and treat `prompt + max_tokens <= n_ctx - reserve` as a hard precondition, and
-count tokens through `POST /v1/messages/count_tokens` before sending. When the transcript exceeds
-the limit, the existing context assembler trims oldest tool results first (the same policy the
-remote route uses), and only then fails the turn. A local model must never be sent a request the
-server will truncate silently: truncation in the middle of a tool result is a correctness bug,
-not a performance hit. The launcher already fixes the context size per start (`-c 8192` default)
-and records it in the PID record.
+Context limits (implemented in M9 — [M9-PREFLIGHT.md](M9-PREFLIGHT.md)): the local route reads the
+server's own `/props` `n_ctx` (falling back to the PID record's `ctxSize`, then the launcher
+default), records it on `request/context`, and treats `prompt + max_tokens <= n_ctx - reserve` as a
+hard precondition. Before each local call it counts through the sidecar's `POST /tokenize`
+(falling back to a conservative estimate), trims the oldest tool-result bodies first, then the
+oldest message groups (never the system prompt/memory injection, the tool schemas, the newest
+prompt, or a compaction checkpoint), and only then fails the turn with a durable
+`CONTEXT_PREFLIGHT` reason. A local model is never sent a request the server will truncate
+silently: truncation in the middle of a tool result is a correctness bug, not a performance hit.
+The launcher fixes the context size per start (`-c 8192` default) and records it in the PID
+record. Note that the design above named `POST /v1/messages/count_tokens`; the pinned llama.cpp
+build exposes the equivalent `POST /tokenize` instead, which is what M9 wires.
 
 Failure fallback (implemented): local is a route, not a hard dependency. With
 `--fallback-remote`, `lin` probes `/health` with a two-second budget before each turn: a healthy
@@ -401,15 +405,16 @@ and `lin local stop` killed the recorded PID and verified the port free.
 Not run in this slice, stated so the claim stays checkable: the CUDA path was not installed (no
 GPU is present) and the CUDA variant is registry data only; no 7B+ model was measured on CPU; the
 model matrix rows other than the two Qwen2.5 models are projections; `fetch` was not driven
-against Hugging Face in this slice (the prototype's verified artifacts were reused offline); the
-`/props` context budget, `count_tokens` preflight, and server-side `message_delta.timings` reads
-from section 6 remain open; and no `dsh`/`lin` session was resumed across a runtime restart.
+against Hugging Face in this slice (the prototype's verified artifacts were reused offline); and
+no `dsh`/`lin` session was resumed across a runtime restart. Since M9 the `/props` context window
+and `/tokenize` preflight from section 6 are implemented and exercised against a real 8K sidecar;
+server-side `message_delta.timings` parsing remains open.
 
 Next step, in order:
 
-1. Close the section 6 context items: read `/props` after start, count tokens through
-   `POST /v1/messages/count_tokens`, trim oldest tool results before failing, and parse
-   `message_delta.timings` into the telemetry line instead of client-side timing.
+1. Close the remaining section 6 context item: parse `message_delta.timings` into the telemetry
+   line instead of client-side timing. (The `/props` window, `/tokenize` preflight, and
+   tool-results-first trim landed in M9.)
 2. When the January GPU arrives, install the pinned CUDA build (`llama-b13171-bin-win-cuda-12.4-x64.zip`
    plus `cudart-llama-bin-win-cuda-12.4-x64.zip` from the same release), start with `-ngl 99`,
    and re-run the model matrix with 8B Q5 and 14B Q4 to replace the projections here with

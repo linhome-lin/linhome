@@ -14,6 +14,7 @@ import (
 	"github.com/linhome/lin/internal/chat"
 	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/local"
 )
 
 const compactUsage = `lin compact — context compaction checkpoint for one stored session
@@ -49,8 +50,16 @@ options:
                             https://api.deepseek.com/anthropic)
   --effort <level>          reasoning effort for the summary call (off|low|high|max)
   --summary-max-tokens <n>  generation cap for the summarization call (default: headroom)
-  --context-window <n>      routed model context window in tokens (default: the log's
-                            request/context row, else 1048576)
+  --context-window <n>      routed model context window in tokens (default: the local
+                            sidecar's /props window, else the log's request/context
+                            row, else 1048576)
+  --local-cache-root <dir>  local runtime state root used to find the sidecar window
+                            and its /tokenize endpoint (default: $LIN_LOCAL_CACHE,
+                            else the repository cache)
+  --allow-small-model       let --if-over-threshold (the automatic policy) compact
+                            with a local summarizer below the recommended 7B+
+                            checkpoint-continuation tier; manual runs always warn
+                            and proceed
   --threshold-ratio <f>     pressure fraction of the window (default 0.8)
   --headroom-tokens <n>     pressure headroom below the window (default 65536)
   --retain-ratio <f>        fraction of the message budget kept verbatim (default 0.16)
@@ -64,6 +73,12 @@ options:
 The restore point is written under <home>/snapshots/linhome-compaction/<id>/ as
 a verified copy of the session journal plus manifest.json / manifest.sha256;
 a live DSH home or journal path is refused in every mode.
+
+A local summarizer below the 7B checkpoint-continuation tier is warned about in
+the report: the M8 soak measured a 1.5B model echoing the checkpoint instead of
+continuing the task (docs/M9-PREFLIGHT.md §3). A summarization call is
+preflighted against the local window before it is sent; if the selected region
+cannot fit, nothing is sent and the run fails cleanly.
 
 exit codes: 0 ok or policy no-op; 1 runtime/model failure; 2 usage/configuration;
             3 data/busy state (session not found, open turn, foreign bracket);
@@ -86,6 +101,7 @@ func runCompact(args []string, stdout, stderr io.Writer) int {
 		"effort":             {kind: flagValue},
 		"summary-max-tokens": {kind: flagValue},
 		"context-window":     {kind: flagValue},
+		"local-cache-root":   {kind: flagValue},
 		"threshold-ratio":    {kind: flagValue},
 		"headroom-tokens":    {kind: flagValue},
 		"retain-ratio":       {kind: flagValue},
@@ -93,6 +109,7 @@ func runCompact(args []string, stdout, stderr io.Writer) int {
 		"if-over-threshold":  {kind: flagBool},
 		"dry-run":            {kind: flagBool},
 		"snapshot-keep":      {kind: flagValue},
+		"allow-small-model":  {kind: flagBool},
 		"json":               {kind: flagBool},
 	})
 	if err != nil {
@@ -172,6 +189,7 @@ func runCompact(args []string, stdout, stderr io.Writer) int {
 		}
 		options.Budget.Window = int(parsed)
 	}
+	_, headroomExplicit := flags.values["headroom-tokens"]
 	if value, present := flags.values["headroom-tokens"]; present {
 		parsed, parseErr := parseNonNegativeInteger("--headroom-tokens", value)
 		if parseErr != nil {
@@ -206,6 +224,26 @@ func runCompact(args []string, stdout, stderr io.Writer) int {
 			return fail(exitUsage, parseErr.Error())
 		}
 		options.KeepSnapshots = int(parsed)
+	}
+	options.AllowSmallModel = flags.bools["allow-small-model"]
+	if provider == local.LocalRouteName {
+		// The local summarization call runs against the same sidecar, so the
+		// pressure policy and the summarization preflight must use its real
+		// window, not the 1,048,576-token harness default.
+		if options.Budget.Window == 0 {
+			cacheRoot := strings.TrimSpace(flags.values["local-cache-root"])
+			if cacheRoot == "" {
+				cacheRoot = local.DefaultCacheRoot()
+			}
+			cache, cacheErr := local.NewCache(cacheRoot)
+			if cacheErr != nil {
+				return fail(exitUsage, cacheErr.Error())
+			}
+			window, _ := resolveLocalContextWindow(0, cache, baseURL)
+			options.Budget.Window = window
+		}
+		options.Budget.HeadroomTokens = resolveLocalHeadroom(options.Budget.HeadroomTokens, options.Budget.Window, headroomExplicit)
+		options.TokenCounter = localTokenCounter(baseURL)
 	}
 
 	compactor, err := chat.NewCompactor(options)
@@ -272,6 +310,9 @@ func printCompactionReport(stdout io.Writer, report *chat.CompactionReport) {
 	printField(stdout, "pressure", fmt.Sprintf("%d / threshold %d estimated tokens (%s; headroom %d, reserve %d)",
 		budget.EstimatedTokens, budget.ThresholdTokens, budget.Source, budget.HeadroomTokens, budget.ReservedOutput))
 	printField(stdout, "retain-tail", fmt.Sprintf("%d tokens", budget.RetainTokens))
+	for _, warning := range report.Warnings {
+		printField(stdout, "warning", warning)
+	}
 	if report.Recovered != nil {
 		printField(stdout, "recovered-bracket", fmt.Sprintf("%s id=%s start=%d end=%d",
 			report.Recovered.Action, report.Recovered.CompactionID, report.Recovered.StartSeq, report.Recovered.EndSeq))

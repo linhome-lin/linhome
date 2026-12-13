@@ -175,36 +175,50 @@ func TestInitialSessionStateRows(t *testing.T) {
 	}
 }
 
-// TestBackfillStateEventsOnlyForLegacyLinLogs pins the conservative backfill:
-// only a log missing the whole permission triple (an M1/M2 lin log) gains rows.
-func TestBackfillStateEventsOnlyForLegacyLinLogs(t *testing.T) {
+// TestBackfillStateEventsOnlyForMissingRows pins the append-only backfill: a
+// legacy lin log missing the whole permission triple gains it, a DSH-authored
+// log keeps its recorded triple and gains only the missing model selection, and
+// nothing is appended when every row the UI reads already exists.
+func TestBackfillStateEventsOnlyForMissingRows(t *testing.T) {
 	config := Config{Model: "deepseek-flash", Provider: DefaultProvider, Effort: "high", PermissionPreset: "workspace-write"}
 	legacy := []journal.RawEvent{
 		{Type: "turn/start"},
 		{Type: "user/message"},
 	}
-	rows := backfillStateEvents(config, legacy)
+	rows := backfillStateEvents(config, nil, legacy)
 	if len(rows) != 4 || rows[0].Type != "model/selection" {
 		t.Fatalf("legacy backfill rows = %v", rows)
 	}
 
-	// A DSH-authored log pins the permission triple: nothing is added, even when
-	// its model selection was recorded by a request/header only.
+	// A DSH-authored log pins the permission triple: the triple is never
+	// rewritten, but a session that recorded only a request/header still gains
+	// the durable model/selection row the shipped ui-read check requires
+	// (docs/M8-SOAK.md §5, failure 3).
 	dshAuthored := []journal.RawEvent{
 		{Type: "permission/preset"},
 		{Type: "sandbox/mode"},
 		{Type: "approval/policy"},
 		{Type: "request/header"},
 	}
-	if rows := backfillStateEvents(config, dshAuthored); len(rows) != 0 {
-		t.Fatalf("DSH-authored log gained state rows: %v", rows)
+	rows = backfillStateEvents(config, nil, dshAuthored)
+	if len(rows) != 1 || rows[0].Type != "model/selection" {
+		t.Fatalf("DSH-authored log rows = %v, want one model/selection", rows)
 	}
 
 	// A legacy log that already recorded a model selection gains only the triple.
 	partial := append([]journal.RawEvent{{Type: "model/selection"}}, legacy...)
-	rows = backfillStateEvents(config, partial)
+	rows = backfillStateEvents(config, nil, partial)
 	if len(rows) != 3 || rows[0].Type != "sandbox/mode" {
 		t.Fatalf("partial backfill rows = %v", rows)
+	}
+
+	// A log that already carries every UI row gains nothing (idempotent).
+	complete := []journal.RawEvent{
+		{Type: "model/selection"}, {Type: "sandbox/mode"}, {Type: "approval/policy"},
+		{Type: "permission/preset"}, {Type: "request/header"},
+	}
+	if rows := backfillStateEvents(config, nil, complete); len(rows) != 0 {
+		t.Fatalf("complete log gained state rows: %v", rows)
 	}
 }
 

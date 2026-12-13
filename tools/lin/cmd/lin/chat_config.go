@@ -52,6 +52,7 @@ func chatFlagSpecs() map[string]flagSpec {
 		"effort":                     {kind: flagValue},
 		"base-url":                   {kind: flagValue},
 		"local-cache-root":           {kind: flagValue},
+		"context-window":             {kind: flagValue},
 		"fallback-remote":            {kind: flagBool},
 		"fallback-base-url":          {kind: flagValue},
 		"fallback-model":             {kind: flagValue},
@@ -68,6 +69,7 @@ func chatFlagSpecs() map[string]flagSpec {
 		"compact-retain-tokens":      {kind: flagValue},
 		"compact-max-summary-tokens": {kind: flagValue},
 		"compact-keep-snapshots":     {kind: flagValue},
+		"compact-allow-small-model":  {kind: flagBool},
 	}
 }
 
@@ -136,12 +138,21 @@ func buildChatConfig(flags *parsedFlags) (chat.Config, *chatRouteSetup, error) {
 		}
 		maxTokens = parsed
 	}
+	explicitWindow := 0
+	if value, present := flags.values["context-window"]; present {
+		parsed, err := parsePositiveInteger("--context-window", value)
+		if err != nil {
+			return chat.Config{}, nil, err
+		}
+		explicitWindow = int(parsed)
+	}
 	config := chat.Config{
 		Home:             home,
 		Workspace:        flags.values["workspace"],
 		Model:            flags.values["model"],
 		Provider:         provider,
 		BaseURL:          baseURL,
+		ContextWindow:    explicitWindow,
 		APIKey:           apiKey,
 		Effort:           effort,
 		MaxTokens:        int(maxTokens),
@@ -230,6 +241,27 @@ func buildChatConfig(flags *parsedFlags) (chat.Config, *chatRouteSetup, error) {
 			return chat.Config{}, nil, err
 		}
 		setup.cacheRoot = cacheRoot
+		// The routed window is the sidecar's real one: /props when healthy, else
+		// the started-and-recorded CtxSize, else the launcher default. This is
+		// what request/context records and what the preflight budgets against
+		// (docs/M9-PREFLIGHT.md §1) — never the shipped 1,048,576 harness default.
+		window, _ := resolveLocalContextWindow(explicitWindow, cache, baseURL)
+		config.ContextWindow = window
+		config.TokenCounter = localTokenCounter(baseURL)
+		if config.Compact != nil {
+			_, headroomExplicit := flags.values["compact-headroom-tokens"]
+			config.Compact.HeadroomTokens = resolveLocalHeadroom(config.Compact.HeadroomTokens, window, headroomExplicit)
+		}
+		// The harness default output reservation is 8,192 tokens - the whole of
+		// a default 8K CPU window. On the local route an unset --max-tokens is
+		// sized to a quarter of the real window; an explicit value always wins
+		// and is preflighted (a reservation that leaves no message budget fails
+		// the turn cleanly before anything is sent).
+		if _, explicit := flags.values["max-tokens"]; !explicit {
+			if smaller := window / 4; smaller > 0 && smaller < config.MaxTokens {
+				config.MaxTokens = smaller
+			}
+		}
 		provenance := local.LookupProvenance(cache, baseURL)
 		turnLog, err := local.OpenTurnLog(cache)
 		if err != nil {
@@ -282,6 +314,54 @@ func buildChatConfig(flags *parsedFlags) (chat.Config, *chatRouteSetup, error) {
 		}
 	}
 	return config, setup, nil
+}
+
+// resolveLocalContextWindow returns the context window the started sidecar is
+// really running with and where the number came from. The running server's
+// /props is authoritative; a stopped or older server falls back to the CtxSize
+// the launcher recorded in the PID record, then to the launcher default. An
+// explicit --context-window wins (an operator may know about an unusual start).
+func resolveLocalContextWindow(explicit int, cache *local.Cache, baseURL string) (int, string) {
+	if explicit > 0 {
+		return explicit, "flag"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if props, err := local.ProbeProps(ctx, &http.Client{Timeout: 2 * time.Second}, baseURL); err == nil && props.ContextSize > 0 {
+		return props.ContextSize, "props"
+	}
+	if provenance := local.LookupProvenance(cache, baseURL); provenance != nil && provenance.CtxSize > 0 {
+		return provenance.CtxSize, "pid-record"
+	}
+	return local.DefaultCtxSize, "default"
+}
+
+// localTokenCounter wires the running llama-server tokenizer into the runner's
+// context preflight. A runtime without POST /tokenize returns an error, and the
+// preflight falls back to its conservative estimate.
+func localTokenCounter(baseURL string) func(ctx context.Context, text string) (int, error) {
+	client := &http.Client{Timeout: 60 * time.Second}
+	return func(ctx context.Context, text string) (int, error) {
+		count, available, err := local.CountTokens(ctx, client, baseURL, text)
+		if err != nil {
+			return 0, err
+		}
+		if !available {
+			return 0, errors.New("the pinned local runtime does not expose POST /tokenize")
+		}
+		return count, nil
+	}
+}
+
+// resolveLocalHeadroom narrows an unset DSH compaction headroom default (65,536
+// tokens) to a quarter of the local sidecar's real window: on an 8K window the
+// shipped default would leave no pressure budget at all. An explicit
+// --compact-headroom-tokens / --headroom-tokens always wins.
+func resolveLocalHeadroom(headroom, window int, explicit bool) int {
+	if explicit || window <= 0 || headroom <= window/2 {
+		return headroom
+	}
+	return window / 4
 }
 
 // chatConfigExitCode maps a shared-config failure onto the CLI exit contract.

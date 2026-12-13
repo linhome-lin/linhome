@@ -178,6 +178,10 @@ const (
 	CodeProviderError        = "PROVIDER_ERROR"
 	CodeAborted              = "ABORTED"
 	CodeTransport            = "TRANSPORT"
+	// CodeContextPreflight is a harness-side failure: the local route refused to
+	// send a request that its own context window cannot hold. It is classified
+	// like a runtime failure and never reaches the provider.
+	CodeContextPreflight = "CONTEXT_PREFLIGHT"
 )
 
 // Error is a classified gateway failure.

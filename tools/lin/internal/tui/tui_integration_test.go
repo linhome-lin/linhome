@@ -138,7 +138,7 @@ func TestIntegrationResumeHydratesJournal(t *testing.T) {
 // TestIntegrationCompactionCommand proves `/compact` runs through the runner's
 // own lease (not a second Compactor) and paints the checkpoint marker.
 func TestIntegrationCompactionCommand(t *testing.T) {
-	longAnswer := strings.Repeat("alpha detail ", 40)
+	longAnswer := strings.Repeat("alpha detail ", 120)
 	server := mockllm.NewServer(
 		mockllm.TextResponse(longAnswer, mockllm.Usage{Input: 200, Output: 60}),
 		mockllm.TextResponse(longAnswer, mockllm.Usage{Input: 200, Output: 60}),

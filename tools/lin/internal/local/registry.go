@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -150,6 +151,43 @@ func Models() []ModelSpec {
 	models := make([]ModelSpec, len(modelRegistry))
 	copy(models, modelRegistry)
 	return models
+}
+
+// MinCheckpointContinuationParamsB is the smallest parameter count (in billions)
+// that `lin` is willing to trust to continue a task after a compaction
+// checkpoint without an explicit operator opt-in. The M8 soak measured that a
+// 1.5B Qwen2.5 model echoes the checkpoint text instead of acting on it
+// (docs/M8-SOAK.md §5, failure 1); the threshold is a documented recommendation,
+// not a hard capability boundary.
+const MinCheckpointContinuationParamsB = 7.0
+
+// paramsPattern finds a "<n>b" / "<n>B" parameter-count marker in a model id or
+// file name ("qwen2.5-1.5b", "Qwen2.5-7B-Instruct"). It requires the B to end a
+// token so quantization tags such as "Q4_K_M" never match.
+var paramsPattern = regexp.MustCompile(`(?i)([0-9]+(?:\.[0-9]+)?)\s*b(?:[^a-z0-9]|$)`)
+
+// ParamsBillions estimates a model's parameter count in billions from its
+// registry identity or its id/file name. known is false when nothing parses, so
+// a caller can stay silent instead of guessing.
+func ParamsBillions(model string) (paramsB float64, known bool) {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return 0, false
+	}
+	for _, spec := range modelRegistry {
+		if strings.EqualFold(trimmed, spec.Name) ||
+			strings.EqualFold(trimmed, spec.File) ||
+			strings.EqualFold(filepath.Base(trimmed), spec.File) ||
+			strings.EqualFold(trimmed, spec.Repo) {
+			return spec.ParamsB, spec.ParamsB > 0
+		}
+	}
+	if match := paramsPattern.FindStringSubmatch(trimmed); match != nil {
+		if parsed, err := strconv.ParseFloat(match[1], 64); err == nil && parsed > 0 {
+			return parsed, true
+		}
+	}
+	return 0, false
 }
 
 // LookupModel resolves a registry name to its pinned spec. The returned error is

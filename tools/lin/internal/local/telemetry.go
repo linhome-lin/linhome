@@ -110,6 +110,7 @@ type Provenance struct {
 	ModelPreset    string
 	RuntimeTag     string
 	RuntimeVariant string
+	CtxSize        int
 	PID            int
 	Port           int
 	BaseURL        string
@@ -131,6 +132,7 @@ func LookupProvenance(cache *Cache, baseURL string) *Provenance {
 		ModelPreset:    record.ModelPreset,
 		RuntimeTag:     record.RuntimeTag,
 		RuntimeVariant: record.RuntimeVariant,
+		CtxSize:        record.CtxSize,
 		PID:            record.PID,
 		Port:           record.Port,
 		BaseURL:        record.BaseURL,

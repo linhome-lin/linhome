@@ -113,6 +113,27 @@ func (sink *JSONSink) Error(message string) {
 	sink.emit(map[string]any{"type": "error", "message": message})
 }
 
+// Preflight emits one local-route context-preflight report: the measure of the
+// request before it was sent and, when it did not fit, what the trim removed.
+func (sink *JSONSink) Preflight(report PreflightReport) {
+	event := map[string]any{
+		"type":                   "preflight",
+		"window":                 report.Window,
+		"reservedOutput":         report.ReservedOutput,
+		"safetyTokens":           report.SafetyTokens,
+		"budgetTokens":           report.BudgetTokens,
+		"requestTokens":          report.RequestTokens,
+		"source":                 report.Source,
+		"trimmedToolResults":     report.TrimmedToolResults,
+		"trimmedToolResultBytes": report.TrimmedToolResultBytes,
+		"trimmedMessages":        report.TrimmedMessages,
+		"trimmedMessageBytes":    report.TrimmedMessageBytes,
+		"finalTokens":            report.FinalTokens,
+		"action":                 report.Action,
+	}
+	sink.emit(event)
+}
+
 func (sink *JSONSink) emit(event map[string]any) {
 	sink.writeRaw(boundProjectedEvent(event))
 }
@@ -269,6 +290,24 @@ func (sink *PlainSink) Final(sessionID string, reason any, text string) {
 // Error prints a runner failure.
 func (sink *PlainSink) Error(message string) {
 	fmt.Fprintf(sink.Err, "lin: %s\n", message)
+}
+
+// Preflight reports one local-route context preflight in verbose mode.
+func (sink *PlainSink) Preflight(report PreflightReport) {
+	if !sink.Verbose {
+		return
+	}
+	switch report.Action {
+	case "trimmed":
+		fmt.Fprintf(sink.Err,
+			"[preflight] local %d-token window: %d tokens > %d budget; trimmed %d tool results (%d bytes) and %d messages (%d bytes) -> %d tokens\n",
+			report.Window, report.RequestTokens, report.BudgetTokens,
+			report.TrimmedToolResults, report.TrimmedToolResultBytes,
+			report.TrimmedMessages, report.TrimmedMessageBytes, report.FinalTokens)
+	default:
+		fmt.Fprintf(sink.Err, "[preflight] local %d-token window: %d tokens fit %d budget (%s)\n",
+			report.Window, report.FinalTokens, report.BudgetTokens, report.Source)
+	}
 }
 
 func oneLine(text string) string {

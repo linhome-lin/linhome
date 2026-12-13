@@ -75,6 +75,10 @@ type sessionState struct {
 	// successful close, so `lin compact` can report history and tests can assert
 	// a resume did not duplicate a transaction.
 	compactionCount int
+	// hasCheckpoint reports that the current surface carries a compaction
+	// checkpoint node; a context preflight must never trim it (it holds the only
+	// surviving task state after a compaction).
+	hasCheckpoint bool
 }
 
 // replayEvents reconstructs the model-visible history and lifecycle counters
@@ -183,6 +187,9 @@ func replayEvents(events []journal.RawEvent) (*sessionState, error) {
 					if data.Source.Kind == "compact-checkpoint" && state.openCompaction != nil &&
 						state.openCompaction.ID == data.Source.CompactionID {
 						state.openCompaction.ReplacementSeq = event.Seq
+					}
+					if data.Source.Kind == "compact-checkpoint" {
+						state.hasCheckpoint = true
 					}
 				}
 			}

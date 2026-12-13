@@ -59,6 +59,13 @@ type RouteSpec struct {
 	// Local is the local-route telemetry/provenance; nil disables local
 	// telemetry.
 	Local *LocalTelemetry
+	// ContextWindow is the local route's real context window (the sidecar's
+	// /props or PID-record ctxSize); 0 means unknown, which disables the local
+	// preflight and omits the window from request/context.
+	ContextWindow int
+	// TokenCounter optionally returns the exact token count of one text chunk
+	// (llama.cpp /tokenize); nil uses the conservative estimate.
+	TokenCounter func(ctx context.Context, text string) (int, error)
 	// HealthCheck probes the route before every turn; nil skips the probe.
 	HealthCheck func(ctx context.Context) error
 	// Fallback is the remote route a turn moves to when HealthCheck fails.
@@ -138,6 +145,8 @@ func (runner *Runner) BindRoute(spec RouteSpec) error {
 	runner.config.BaseURL = baseURL
 	runner.config.APIKey = apiKey
 	runner.config.Local = spec.Local
+	runner.config.ContextWindow = spec.ContextWindow
+	runner.config.TokenCounter = spec.TokenCounter
 	runner.config.HealthCheck = spec.HealthCheck
 	runner.config.FallbackRemote = spec.Fallback
 	return nil
@@ -190,9 +199,10 @@ func (runner *Runner) Compact(ctx context.Context, options CompactRunOptions) (*
 		mode = "dry-run"
 	}
 	return runner.CompactionOnce(ctx, compactionRunOptions{
-		Mode:           mode,
-		ThresholdGated: options.ThresholdGated,
-		DryRun:         options.DryRun,
+		Mode:            mode,
+		ThresholdGated:  options.ThresholdGated,
+		DryRun:          options.DryRun,
+		AllowSmallModel: runner.config.Compact != nil && runner.config.Compact.AllowSmallModel,
 	})
 }
 
@@ -279,9 +289,8 @@ func (runner *Runner) Status() Status {
 		status.CompactionCount = state.compactionCount
 		status.LastUsage = state.lastUsage
 	}
-	spec := BudgetSpec{ReservedOutput: runner.config.MaxTokens}
+	spec := runner.budgetSpec()
 	if runner.config.Compact != nil {
-		spec = runner.config.Compact.budgetSpec(runner.config.MaxTokens)
 		status.AutoCompact = runner.config.Compact.Auto
 		status.CompactRatio = runner.config.Compact.ThresholdRatio
 	}

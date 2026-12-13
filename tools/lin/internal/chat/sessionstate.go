@@ -248,29 +248,73 @@ func missingStateRows(events []journal.RawEvent) (hasModel, missingPermission bo
 	return hasModel, missingPermission
 }
 
-// backfillStateEvents returns the state rows a stored M1/M2 lin session needs so
-// the web UI can paint it: the model selection and the permission triple. It
-// writes nothing unless the whole permission triple is absent, which only an
-// M1/M2 lin log can be — every DSH-created session pins it at creation — so
-// another implementation's recorded session state is never overwritten.
-func backfillStateEvents(config Config, events []journal.RawEvent) []journal.Event {
+// backfillStateEvents returns the UI state rows a stored session needs so the
+// web UI and the shipped session-controller checks can read it:
+//
+//   - a `model/selection` row whenever the log has none. A DSH session that never
+//     reached a model call (permission triple pinned, no request/header) has no
+//     selection row, and the M8 soak found a resumed session stayed without one
+//     while `lin` appended turns (docs/M8-SOAK.md §5, failure 3). The row is
+//     derived from the last `request/header` when the log has one — that is the
+//     route the session actually last ran — else from the explicit flags of this
+//     run.
+//   - the permission triple (sandbox/mode, approval/policy, permission/preset)
+//     only when the whole triple is absent, which only an M1/M2 lin log can be.
+//     Every DSH-created session pins it at creation, so another implementation's
+//     recorded session state is never rewritten.
+//
+// The backfill only appends when a row type is absent, so it is idempotent: a
+// resumed session gains each missing row at most once.
+func backfillStateEvents(config Config, state *sessionState, events []journal.RawEvent) []journal.Event {
 	hasModel, missingPermission := missingStateRows(events)
-	if !missingPermission {
-		return nil
-	}
-	spec := permissionPresets[config.PermissionPreset]
 	rows := make([]journal.Event, 0, 4)
 	if !hasModel {
-		rows = append(rows, journal.Event{Type: "model/selection", Data: modelSelectionData{
-			Provider: config.Provider, Model: config.Model, ReasoningEffort: config.Effort,
-		}})
+		rows = append(rows, modelSelectionBackfillEvent(config, state))
 	}
-	rows = append(rows,
-		journal.Event{Type: "sandbox/mode", Data: sandboxModeData{Mode: spec.sandbox}},
-		journal.Event{Type: "approval/policy", Data: approvalPolicyData{Policy: spec.approval}},
-		journal.Event{Type: "permission/preset", Data: permissionPresetData{Preset: config.PermissionPreset}},
-	)
+	if missingPermission {
+		spec := permissionPresets[config.PermissionPreset]
+		rows = append(rows,
+			journal.Event{Type: "sandbox/mode", Data: sandboxModeData{Mode: spec.sandbox}},
+			journal.Event{Type: "approval/policy", Data: approvalPolicyData{Policy: spec.approval}},
+			journal.Event{Type: "permission/preset", Data: permissionPresetData{Preset: config.PermissionPreset}},
+		)
+	}
 	return rows
+}
+
+// modelSelectionBackfillEvent derives the missing durable model selection from
+// the last request/header (the route the session last actually used), falling
+// back to the explicit flags of this run. It never invents an empty route name:
+// a route the log and the caller both leave blank is recorded as the shipped
+// defaults, which is what the session would run with.
+func modelSelectionBackfillEvent(config Config, state *sessionState) journal.Event {
+	provider := strings.TrimSpace(config.Provider)
+	model := strings.TrimSpace(config.Model)
+	effort := strings.TrimSpace(config.Effort)
+	if state != nil && state.lastRequest != nil {
+		header := state.lastRequest.Header.Config
+		if trimmed := strings.TrimSpace(header.Provider); trimmed != "" {
+			provider = trimmed
+		}
+		if trimmed := strings.TrimSpace(header.Model); trimmed != "" {
+			model = trimmed
+		}
+		if trimmed := strings.TrimSpace(header.ReasoningEffort); trimmed != "" {
+			effort = trimmed
+		}
+	}
+	if provider == "" {
+		provider = DefaultProvider
+	}
+	if model == "" {
+		model = DefaultModel
+	}
+	if effort == "" {
+		effort = DefaultEffort
+	}
+	return journal.Event{Type: "model/selection", Data: modelSelectionData{
+		Provider: provider, Model: model, ReasoningEffort: effort,
+	}}
 }
 
 // validatePermissionPreset is the config-time check for --permission-preset.

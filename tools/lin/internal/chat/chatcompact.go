@@ -25,15 +25,12 @@ type compactionSink interface {
 // sends.
 func (runner *Runner) compactionDeps() *compactionDeps {
 	compact := runner.config.Compact
-	var spec BudgetSpec
+	spec := runner.budgetSpec()
 	var explicitSummary int
 	var keep int
 	if compact != nil {
-		spec = compact.budgetSpec(runner.config.MaxTokens)
 		explicitSummary = compact.MaxSummaryTokens
 		keep = compact.KeepSnapshots
-	} else {
-		spec = BudgetSpec{ReservedOutput: runner.config.MaxTokens}
 	}
 	return &compactionDeps{
 		home:             runner.config.Home,
@@ -46,6 +43,8 @@ func (runner *Runner) compactionDeps() *compactionDeps {
 		maxSummaryTokens: resolveSummaryMaxTokens(explicitSummary, spec.HeadroomTokens),
 		budget:           spec,
 		keepSnapshots:    keep,
+		local:            runner.route.local,
+		tokenCounter:     runner.config.TokenCounter,
 	}
 }
 
@@ -74,7 +73,12 @@ func (runner *Runner) CompactionOnce(ctx context.Context, options compactionRunO
 // no-op leaves the turn to run normally; the error is reported through the sink
 // because the durable log stays consistent regardless.
 func (runner *Runner) autoCompact(ctx context.Context) {
-	_, err := runner.CompactionOnce(ctx, compactionRunOptions{Mode: "auto", ThresholdGated: true})
+	allowSmallModel := runner.config.Compact != nil && runner.config.Compact.AllowSmallModel
+	_, err := runner.CompactionOnce(ctx, compactionRunOptions{
+		Mode:            "auto",
+		ThresholdGated:  true,
+		AllowSmallModel: allowSmallModel,
+	})
 	if err != nil {
 		runner.sink.Error("compaction: " + err.Error())
 	}

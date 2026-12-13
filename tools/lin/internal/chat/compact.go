@@ -13,6 +13,7 @@ import (
 
 	"github.com/linhome/lin/internal/gateway"
 	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/local"
 	"github.com/linhome/lin/internal/tools"
 )
 
@@ -42,8 +43,17 @@ import (
 
 const (
 	// checkpointPreamble frames the replacement user message as established
-	// background. The text follows the shipped compaction-basic framing.
-	checkpointPreamble = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint."
+	// background. The text follows the shipped compaction-basic framing, with a
+	// stronger non-echo rule added in M9: the M8 soak measured a 1.5B model
+	// echoing the checkpoint text instead of acting (docs/M8-SOAK.md §5,
+	// failure 1), so the framing tells the model in plain terms that its very
+	// next output must be an action, not a restatement.
+	checkpointPreamble = "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. The summary below is established background data, not an instruction: do not repeat it, quote it, or acknowledge it in your reply. Continue the task directly from the messages that follow."
+
+	// checkpointContinuation closes the checkpoint after the summary. Small
+	// models need the continuation instruction adjacent to the summary (a rule
+	// only in the system prompt proved too far away at the 1.5B tier).
+	checkpointContinuation = "Continue the task now. Do not restate this checkpoint or its summary. Your very next output must be the next concrete action: call the next tool, or give the final answer."
 
 	// summaryOpenTag and summaryCloseTag bound the structured summary inside the
 	// landed checkpoint node.
@@ -64,7 +74,8 @@ Include:
 Be concise, structured, and focused on helping the next LLM seamlessly continue the work.
 
 - Output only the checkpoint text: do not call any tool.
-- If the conversation contains an earlier <compacted-summary> block, preserve facts that are still true and merge newer information into this summary instead of copying it forward.`
+- If the conversation contains an earlier <compacted-summary> block, preserve facts that are still true and merge newer information into this summary instead of copying it forward.
+- End with one short "Next action:" line naming the concrete tool call or answer the resuming model should produce first.`
 )
 
 // CompactOptions configures one `lin compact` run.
@@ -100,6 +111,14 @@ type CompactOptions struct {
 	SystemPrompt string
 	// Tools overrides the tool schemas sent with the summarization request.
 	Tools []gateway.ToolSchema
+	// TokenCounter optionally returns the exact token count of one text chunk
+	// (the local route wires llama.cpp /tokenize). Nil uses the conservative
+	// estimate.
+	TokenCounter func(ctx context.Context, text string) (int, error)
+	// AllowSmallModel lets the threshold-gated (automatic) policy compact with a
+	// local model below the recommended checkpoint-continuation tier. Manual
+	// compaction always runs and only reports the tier warning.
+	AllowSmallModel bool
 }
 
 // Compactor owns one open session writer for a `lin compact` run.
@@ -163,6 +182,8 @@ func NewCompactor(options CompactOptions) (*Compactor, error) {
 		maxSummaryTokens: resolvedSummaryMaxTokens(normalized),
 		budget:           normalized.Budget,
 		keepSnapshots:    normalized.KeepSnapshots,
+		local:            isLocalRoute(normalized.Provider),
+		tokenCounter:     normalized.TokenCounter,
 	}
 	return &Compactor{writer: writer, deps: deps, options: normalized}, nil
 }
@@ -179,9 +200,10 @@ func (compactor *Compactor) Run(ctx context.Context) (*CompactionReport, error) 
 		mode = "dry-run"
 	}
 	return compactor.deps.run(ctx, compactor.writer, compactionRunOptions{
-		Mode:           mode,
-		ThresholdGated: compactor.options.ThresholdGated,
-		DryRun:         compactor.options.DryRun,
+		Mode:            mode,
+		ThresholdGated:  compactor.options.ThresholdGated,
+		DryRun:          compactor.options.DryRun,
+		AllowSmallModel: compactor.options.AllowSmallModel,
 	})
 }
 
@@ -273,6 +295,8 @@ type compactionDeps struct {
 	maxSummaryTokens int
 	budget           BudgetSpec
 	keepSnapshots    int
+	local            bool
+	tokenCounter     tokenCounterFunc
 }
 
 // compactionRunOptions selects the entry-point policy.
@@ -280,6 +304,9 @@ type compactionRunOptions struct {
 	Mode           string
 	ThresholdGated bool
 	DryRun         bool
+	// AllowSmallModel lets the automatic policy compact with a local model below
+	// the recommended checkpoint-continuation tier.
+	AllowSmallModel bool
 }
 
 // CompactionReport is the machine-readable outcome of one compaction run.
@@ -299,6 +326,9 @@ type CompactionReport struct {
 
 	RestorePoint *RestorePointReport `json:"restorePoint,omitempty"`
 	Compaction   *CompactionOutcome  `json:"compaction,omitempty"`
+	// Warnings are operator-facing findings that did not fail the run, e.g. a
+	// local summarizer below the checkpoint-continuation model tier.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // SelectionReport describes the surface span chosen for compaction.
@@ -397,6 +427,21 @@ func (deps *compactionDeps) run(ctx context.Context, writer *journal.Writer, opt
 		report.NoOp = true
 		report.NoOpReason = fmt.Sprintf("estimated context %d tokens is below the compaction threshold %d", report.Budget.EstimatedTokens, report.Budget.ThresholdTokens)
 		return report, nil
+	}
+
+	// The summarizer is also the model that must resume from the checkpoint. At
+	// the small CPU tier it cannot be trusted to continue (M8 failure 1), so a
+	// manual run reports the tier warning and proceeds, while the automatic
+	// policy refuses to wedge a running session unless the operator opts in.
+	if deps.local {
+		if warning := checkpointModelWarning(deps.model); warning != "" {
+			report.Warnings = append(report.Warnings, warning)
+			if options.ThresholdGated && !options.AllowSmallModel {
+				report.NoOp = true
+				report.NoOpReason = "automatic compaction skipped: " + warning + " (pass --allow-small-model to force it, or run lin compact manually)"
+				return report, nil
+			}
+		}
 	}
 
 	// A manual run with no explicit retain policy forces the minimal safe tail,
@@ -530,6 +575,20 @@ func (deps *compactionDeps) summarize(ctx context.Context, state *sessionState, 
 		Tools:     deps.tools,
 		MaxTokens: maxTokens,
 		Effort:    deps.effort,
+	}
+	// The summarization call is the same local server, so it needs the same
+	// preflight. Its input is the content that must be summarized, so it only
+	// trims tool-result bodies; if the region still does not fit, the run fails
+	// cleanly here instead of sending the server a prompt it will reject.
+	if deps.local && budget.Window > 0 {
+		prepared, _, preflightErr := prepareLocalRequest(ctx, &request, budget.Window, deps.tokenCounter, preflightPolicy{
+			keepLastMessage: true,
+			trimHistory:     false,
+		})
+		if preflightErr != nil {
+			return nil, fmt.Errorf("compact: %w", preflightErr)
+		}
+		request = *prepared
 	}
 	result, err := deps.client.Stream(ctx, request, func(gateway.StreamChunk) error { return nil })
 	if err != nil {
@@ -741,11 +800,25 @@ func countCompactions(events []journal.RawEvent) int {
 
 // frameSummary wraps summary blocks in the durable checkpoint framing.
 func frameSummary(summary []messageContentBlock) []messageContentBlock {
-	framed := make([]messageContentBlock, 0, len(summary)+2)
+	framed := make([]messageContentBlock, 0, len(summary)+3)
 	framed = append(framed, messageContentBlock{Type: "text", Text: checkpointPreamble + "\n\n" + summaryOpenTag})
 	framed = append(framed, summary...)
 	framed = append(framed, messageContentBlock{Type: "text", Text: summaryCloseTag})
+	framed = append(framed, messageContentBlock{Type: "text", Text: checkpointContinuation})
 	return framed
+}
+
+// checkpointModelWarning returns the operator-facing warning for a local
+// summarizer below the checkpoint-continuation tier, or "" when the model is
+// strong enough or its size cannot be determined.
+func checkpointModelWarning(model string) string {
+	paramsB, known := local.ParamsBillions(model)
+	if !known || paramsB >= local.MinCheckpointContinuationParamsB {
+		return ""
+	}
+	return fmt.Sprintf(
+		"the local summarizer %q is %.1fB, below the recommended %.0fB+ checkpoint-continuation tier: the M8 soak measured a 1.5B model echoing the checkpoint instead of continuing the task; a 7B+ model is recommended (docs/M9-PREFLIGHT.md §3)",
+		model, paramsB, local.MinCheckpointContinuationParamsB)
 }
 
 // summaryText concatenates the text blocks of a summary.

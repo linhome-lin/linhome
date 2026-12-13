@@ -20,6 +20,45 @@ func runChatCLI(t *testing.T, stdin string, args ...string) (int, string, string
 	return code, stdout.String(), stderr.String()
 }
 
+// TestCompactConfigFlags pins the automatic-compaction policy wiring, including
+// the M9 small-model opt-in: --compact-allow-small-model creates the policy and
+// reaches CompactConfig.AllowSmallModel, while an unrelated flag does not.
+func TestCompactConfigFlags(t *testing.T) {
+	flags, err := parseFlags([]string{"--compact-auto", "--compact-allow-small-model"}, chatFlagSpecs())
+	if err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	compact, err := compactConfigFromFlags(flags)
+	if err != nil {
+		t.Fatalf("compactConfigFromFlags: %v", err)
+	}
+	if compact == nil || !compact.Auto || !compact.AllowSmallModel {
+		t.Fatalf("compact config = %+v, want auto + allow-small-model", compact)
+	}
+	flags, err = parseFlags([]string{"--compact-allow-small-model"}, chatFlagSpecs())
+	if err != nil {
+		t.Fatalf("parse flags: %v", err)
+	}
+	compact, err = compactConfigFromFlags(flags)
+	if err != nil {
+		t.Fatalf("compactConfigFromFlags: %v", err)
+	}
+	if compact == nil || compact.Auto || !compact.AllowSmallModel {
+		t.Fatalf("compact config = %+v, want the policy with auto off", compact)
+	}
+	// The local route narrows the 65,536-token DSH headroom default to a quarter
+	// of the real window; an explicit value always wins.
+	if got := resolveLocalHeadroom(compact.HeadroomTokens, 8192, false); got != 2048 {
+		t.Fatalf("local headroom default = %d, want window/4 (2048)", got)
+	}
+	if got := resolveLocalHeadroom(1024, 8192, true); got != 1024 {
+		t.Fatalf("explicit local headroom = %d, want 1024", got)
+	}
+	if got := resolveLocalHeadroom(65536, 0, false); got != 65536 {
+		t.Fatalf("unknown-window headroom = %d, want the shipped default", got)
+	}
+}
+
 func parseChatEvents(t *testing.T, stdout string) []map[string]any {
 	t.Helper()
 	var events []map[string]any

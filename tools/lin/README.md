@@ -1,9 +1,9 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
-M6 context compaction/checkpoint layer, and the M7 native terminal UI on branch `lin/m7-tui`
-(tool version `0.7.0`):
+M6 context compaction/checkpoint layer, the M7 native terminal UI, and the M9 local-route context
+preflight on branch `lin/m9-preflight` (tool version `0.8.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -64,6 +64,17 @@ M6 context compaction/checkpoint layer, and the M7 native terminal UI on branch 
   `/memory`, `/help`, `/quit`. The TUI and the REPL consume one event stream: `--headless
   --json` is unchanged (live deltas are an optional sink capability). Evidence and limits:
   [docs/M7-TUI.md](../../docs/M7-TUI.md).
+- **M9 — local-route context preflight (the M8 soak blockers).** The local route reads the
+  sidecar's real window (`GET /props`, else the PID record's `ctxSize`, else the `-c` default) and
+  records it on `request/context` instead of the 1,048,576-token harness default; counts the next
+  request exactly (`POST /tokenize`) or conservatively, trims **oldest tool results first, then
+  old history** (never the system prompt/memory injection, the tool schemas, the newest prompt, or
+  a compaction checkpoint), and otherwise fails the turn with a durable `CONTEXT_PREFLIGHT` reason
+  instead of sending a request a server will reject. Resuming a DSH session that never recorded a
+  `model/selection` row now backfills it from the last `request/header` (idempotent, append-only),
+  and the checkpoint framing plus a minimum model tier (7B+) make small CPU models'
+  post-compaction echoing visible instead of silent. Evidence and remaining blockers:
+  [docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -157,9 +168,10 @@ lin chat --home D:\lin-workshop\home
 | `--headless` | off | Run one task and exit. Exit 0 only when the durable turn completed. |
 | `--json` | off | Newline-delimited JSON projection on stdout (implies `--headless`). |
 | `--max-turns <n>` | 16 | Safety bound on agent loop iterations (model calls) per user turn. |
-| `--max-tokens <n>` | 8192 | Per-response output token cap. |
+| `--max-tokens <n>` | 8192 (local route: a quarter of the sidecar window) | Per-response output token cap. On the local route an unset value is sized to the real window so the prompt is not starved; an explicit value is honored and preflighted (a reservation that leaves no message budget fails the turn cleanly). |
 | `--effort <level>` | `high` | Reasoning effort: `off`, `low`, `high`, `max` (`off` sends `thinking: {type: disabled}`). |
 | `--base-url <url>` | `$DEEPSEEK_BASE_URL`, else `https://api.deepseek.com/anthropic` | Messages API root (`/v1` is added unless the path already ends in `/v1`). A loopback URL (`127.0.0.1`/`localhost`) addresses a local inference server and needs no API key. |
+| `--context-window <n>` | local: sidecar `/props`, then PID-record `ctxSize`, then 8192; remote: 1048576 | Routed context window in tokens, recorded on `request/context` and used by the local preflight and the compaction pressure default. |
 | `--provider local` | off | Run the turn against a `llama-server` sidecar started by `lin local start`. Requires a loopback `--base-url`, sends no credential, records the route name `local-llama-cpp`, and writes local telemetry (see below). |
 | `--local-cache-root <dir>` | `$LIN_LOCAL_CACHE`, else the repository cache | Local runtime state root used for provenance (PID record) and the `logs/local-turns.jsonl` telemetry. |
 | `--fallback-remote` | off | With `--provider local`: probe `/health` before each turn and run that turn on the remote fallback route when the sidecar is unhealthy. Needs `DEEPSEEK_API_KEY`. Off by default: a failed probe fails the turn, and a turn that already produced tool calls is never replayed. |
@@ -171,13 +183,14 @@ lin chat --home D:\lin-workshop\home
 | `--memory-space <name>` | none | This window's own space: injection/search read it plus `global`, and writes are gated to it (plugin per-space gate; `brain`/`memory-organ` may write anywhere). |
 | `--memory-inject-bytes <n>` | 4096 | Hard cap for the injected memory block; `0` disables injection. |
 | `--compact-auto` | off | Compact the context automatically at a turn boundary when the estimated request pressure reaches the threshold. Manual compaction is `lin compact`. |
-| `--compact-context-window <n>` | last `request/context` row, else 1048576 | Routed context window for the pressure estimate. |
+| `--compact-context-window <n>` | local sidecar window, else last `request/context` row, else 1048576 | Routed context window for the pressure estimate. |
 | `--compact-threshold-ratio <f>` | 0.8 | Window fraction that triggers automatic compaction. |
 | `--compact-headroom-tokens <n>` | 65536 | Pressure headroom below the window (DSH policy default). |
 | `--compact-retain-ratio <f>` | 0.16 | Fraction of the message budget kept verbatim. |
 | `--compact-retain-tokens <n>` | — | Absolute verbatim-tail budget; mutually exclusive with `--compact-retain-ratio`. |
 | `--compact-max-summary-tokens <n>` | headroom budget | Generation cap for the summarization call. |
 | `--compact-keep-snapshots <n>` | 0 (keep all) | Pre-compaction restore points kept after a successful automatic compaction. |
+| `--compact-allow-small-model` | off | Let `--compact-auto` compact with a local summarizer below the 7B checkpoint-continuation tier. Off by default: the automatic policy refuses (a checkpoint a small model cannot continue wedges the session); manual `lin compact` warns and proceeds. |
 
 For a non-loopback endpoint the API key is read from **`DEEPSEEK_API_KEY` only**. It is never
 written to the journal, the workspace, tool subprocess environments, or logs; the gateway client
@@ -481,10 +494,12 @@ node tools\m3\dsh-session-controller.mjs ui-read --sessions <copy>\sessions --id
   --expect-preset standard --expect-title 'First prompt fallback title'
 ```
 
-On resume, `lin` normalizes an old M1/M2 lin log (no state rows → appends the model selection and
-permission triple; no title → appends the fallback title citing the first human message). It never
-rewrites a DSH-authored log's recorded permission/model state: the state-row backfill is skipped
-whenever the whole permission triple is present.
+On resume, `lin` normalizes a stored log so the shipped reader accepts it. An old M1/M2 lin log
+(no state rows) gains the model selection and permission triple; a session with human prompts but
+no title gains the fallback title citing the first human message. Since M9 a DSH-authored log that
+pinned the permission triple but never recorded a `model/selection` row (a session abandoned before
+its first model call) gains exactly that one row, derived from the last `request/header` or the
+explicit flags — append-only and idempotent. No recorded row is ever rewritten.
 
 ## M6: context compaction and restore points
 
@@ -602,6 +617,71 @@ Limits: keyboard-only (no mouse, images, or Markdown execution), no interactive 
 (live deltas are ephemeral), and `/local start` is pinned to the smoke model + CPU build;
 broader runtime management stays in `lin local`.
 
+## M9: local-route context preflight (`CONTEXT_PREFLIGHT`)
+
+The M8 soak found three blockers for resuming a real DSH session on a local CPU brain
+([docs/M8-SOAK.md](../../docs/M8-SOAK.md) §5): a 72,471-token prompt sent to an 8,192-token
+sidecar (no preflight, and `request/context` recorded the 1,048,576-token harness default), a
+resumed DSH session that stayed without a durable `model/selection` row, and a 1.5B model that
+echoed the compaction checkpoint instead of continuing. M9 closes the first two and makes the
+third an explicit, warned model-tier limit. Full evidence and the residual blockers:
+[docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md).
+
+**Window truth.** On `--provider local`, `lin` resolves the routed window in this order:
+`--context-window` (explicit) → the running sidecar's `GET /props` `n_ctx` → the PID record's
+`ctxSize` (what the launcher started with) → the launcher default `8192`. The value is durable on
+every `request/context` row, and it is the default window for compaction pressure
+(`--compact-context-window` overrides). A remote route keeps the harness default.
+
+**Preflight (local route only).** Before every local model call (a turn step and the compaction
+summarization call), `lin` counts the request: the injected exact counter posts to the sidecar's
+`POST /tokenize`, otherwise a deliberately pessimistic 3-UTF-8-bytes-per-token estimate plus the
+DSH structural overhead is used. The budget is `window - max_tokens - safety` (safety = 1/32 of
+the window, at least 64 tokens). If the request does not fit it is trimmed in this fixed order:
+
+1. **never** the system prompt (it carries the living-memory injection), the tool schemas, the
+   newest prompt/compaction instruction, or a compaction checkpoint at the head of the surface;
+2. oldest **tool-result bodies** are replaced with a short marker (the tool_use/tool_result pair
+   stays valid; the durable journal rows are untouched — only the wire request is shortened);
+3. oldest whole message groups are dropped, oldest first, never crossing the protected tail and
+   never leaving an unanswered tool call (an assistant tool-call message and its results are one
+   group);
+4. if the request still does not fit, the turn fails with a durable `CONTEXT_PREFLIGHT` error that
+   reports the window, budget, token counts, and what was trimmed. **Nothing is ever sent and
+   nothing is silently truncated**; the journal stays VERIFIED and the session stays resumable.
+
+The JSON projection emits a `preflight` event (`action: fit|trimmed|failed`, window/budget/token
+counts, trim counts); the TUI and plain REPL print it in verbose mode.
+
+**`model/selection` backfill.** A resumed session with no `model/selection` row gains exactly one,
+derived from the last `request/header` (the route it actually last ran) or the explicit flags,
+appended before the first turn and never rewritten on a later resume.
+
+**Checkpoint continuation tier.** The checkpoint framing now says, next to the summary, that the
+text is background, must not be restated, and that the next output must be the next concrete
+action; the system prompt carries the same rule. `lin compact` reports a warning when the local
+summarizer is below the 7B checkpoint-continuation tier, and `--if-over-threshold` (the automatic
+policy) refuses to write a checkpoint with such a model unless `--allow-small-model` is passed —
+the measured 1.5B tier echoes the checkpoint instead of continuing (M8 §5, failure 1). `lin
+compact` also preflights its summarization call against the local window (tool-result trimming
+only, no history drop) and fails cleanly before any HTTP send when the selected region cannot fit.
+
+```powershell
+# local resume that overflows now fails cleanly before the server sees it
+lin chat --headless --home D:\lin-workshop\home --session-id session-... `
+  --provider local --base-url http://127.0.0.1:<port> --model qwen2.5-1.5b --max-tokens 8192 "resume"
+# -> exit 1, durable turn/end reason.code CONTEXT_PREFLIGHT, JSON preflight event action=failed
+
+# with a reservation that leaves prompt room, the request is trimmed tool-results-first and runs
+lin chat ... --max-tokens 512 "resume"
+
+# offline tests (mock tokenizer/server; no provider call)
+cd tools\lin
+go test ./internal/chat -run 'TestPreflight|TestResumeBackfills|TestCheckpoint|TestLocalRoutePreflight'
+go test ./internal/local -run 'TestProbeProps|TestCountTokens|TestParamsBillions'
+go test ./cmd/lin -run 'TestChatLocalRouteCLI|TestCompactCLI'
+```
+
 ## Local runtime owner (`lin local`)
 
 `internal/local` owns the runtime control plane designed in
@@ -701,7 +781,12 @@ points were delivered in M6 (see [docs/M6-COMPACTION.md](../../docs/M6-COMPACTIO
 native terminal UI was delivered in M7 (see [docs/M7-TUI.md](../../docs/M7-TUI.md)) — a
 scrolling transcript, live deltas, status line, paste-safe editor, session picker, and the
 `/help`, `/new`, `/sessions`, `/resume`, `/model`, `/provider`, `/local`, `/compact`, `/memory`,
-`/quit` commands. Still open: interactive approvals (and a permission-policy switcher), mouse
+`/quit` commands; the local-route context preflight, `model/selection` backfill on resume, and the
+checkpoint-continuation tier policy were delivered in M9 (see
+[docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md)). Still open: a local model above the 1.5B tier
+to prove post-compaction continuation (~7B+ recommended; not measured on this CPU), staged
+compaction of a region larger than the local window, interactive approvals (and a
+permission-policy switcher), mouse
 support, images/attachments and Markdown rendering, `/fork` branching, background
 jobs/schedules/subagents, and the live shared-home soak (a browser opening the session in the
 real web UI against a shared home), not the journal, presets, projections, write path, or lease,

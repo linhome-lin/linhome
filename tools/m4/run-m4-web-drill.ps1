@@ -47,6 +47,9 @@
 #   powershell -File tools/m4/run-m4-web-drill.ps1
 #   powershell -File tools/m4/run-m4-web-drill.ps1 -KeepArtifacts -WorkRoot D:\Lin_projects\worktrees\lin-m4\tmp-home\run-manual
 #   powershell -File tools/m4/run-m4-web-drill.ps1 -LinJournal <session.v4.jsonl.zstd> -ControlJournal <...>
+#   powershell -File tools/m4/run-m4-web-drill.ps1 -LinJournal <soaked journal> `
+#        -ExpectedTitle "..." -ExpectedProvider local-llama-cpp -ExpectedModel qwen2.5-1.5b `
+#        -ExpectedEffort off
 #
 # Exit 0 only when every check passed. The temp root is kept for inspection;
 # pass -CleanWorkRoot to remove it after the evidence path is printed.
@@ -62,6 +65,15 @@ param(
     [string]$LiveSessions = '',
     # Optional pre-generated `lin chat` journal (or any v4 journal lin can read).
     [string]$LinJournal = '',
+    # Expectations for a supplied -LinJournal: the projection title, header agent
+    # preset, and the model picker's provider/model/effort. The drill cannot derive
+    # them from its own prompt when it did not generate the journal. Omitted values
+    # fall back to presence-only checks (non-empty title/provider/model).
+    [string]$ExpectedTitle = '',
+    [string]$ExpectedAgentPreset = '',
+    [string]$ExpectedProvider = '',
+    [string]$ExpectedModel = '',
+    [string]$ExpectedEffort = '',
     # Optional native DSH journal to use as the control instead of auto-picking
     # the smallest complete candidate under the live sessions root.
     [string]$ControlJournal = '',
@@ -527,11 +539,23 @@ try {
     $linInspect = Invoke-LinInspect $linJournalSource
     $linHeader = $linInspect.header
     Record ("lin journal: {0} events, header id={1}, preset={2}, cwd={3}" -f $linInspect.eventCount, $linHeader.id, $linHeader.agentPreset, $linHeader.cwd)
-    Check 'the lin journal header records the shipped web-default agent preset (standard)' ($linHeader.agentPreset -eq 'standard') "agentPreset=$($linHeader.agentPreset)"
+    # Expectations for a supplied journal come from the caller; the drill's own
+    # generated session keeps the shipped web defaults. Presence-only checks are
+    # the fallback when a supplied journal omits an expectation.
+    $expectedTitle = if ($ExpectedTitle) { $ExpectedTitle } elseif (-not $LinJournal) { (($linPrompt -split '\s+' | Select-Object -First 5) -join ' ') } else { '' }
+    $expectedPreset = if ($ExpectedAgentPreset) { $ExpectedAgentPreset } elseif (-not $LinJournal) { 'standard' } else { '' }
+    $expectedProvider = if ($ExpectedProvider) { $ExpectedProvider } elseif (-not $LinJournal) { 'deepseek-official' } else { '' }
+    $expectedModel = if ($ExpectedModel) { $ExpectedModel } elseif (-not $LinJournal) { 'deepseek-flash' } else { '' }
+    $expectedEffort = if ($ExpectedEffort) { $ExpectedEffort } elseif (-not $LinJournal) { 'high' } else { '' }
+    Record ("expectations: title='{0}' preset='{1}' model={2}/{3}/{4}" -f $expectedTitle, $expectedPreset, $expectedProvider, $expectedModel, $expectedEffort)
+    if ($expectedPreset) {
+        Check 'the lin journal header records the expected agent preset' ($linHeader.agentPreset -eq $expectedPreset) "agentPreset=$($linHeader.agentPreset) expected=$expectedPreset"
+    } else {
+        Check 'the lin journal header records an agent preset' ([bool]$linHeader.agentPreset) "agentPreset=$($linHeader.agentPreset)"
+    }
     Check 'the lin journal header records a cwd (a web list row needs one)' ([bool]($linHeader.cwd)) "cwd=$($linHeader.cwd)"
     Check 'the lin journal is complete (no torn tail)' ([bool]$linInspect.completeSha256)
     $linSessionId = $linHeader.id
-    $expectedTitle = (($linPrompt -split '\s+' | Select-Object -First 5) -join ' ')
 
     # ----- copy the lin session into the isolated home ---------------------
     Step 'temp home: copy the lin session + one DSH-written control journal'
@@ -741,14 +765,28 @@ try {
     Check 'session/projections returns a sequenced baseline for the lin session' ($projections.kind -eq 'sequenced') "kind=$($projections.kind)"
     Check 'the baseline is cut at the lin journal end' ([long]$projections.asOfSeq -eq $linLastSeq) "asOfSeq=$($projections.asOfSeq) lastSeq=$linLastSeq"
     $values = $projections.values
-    Check 'the projection carries the expected list title' ($values.title -eq $expectedTitle) "title=$($values.title) expected=$expectedTitle"
+    if ($expectedTitle) {
+        Check 'the projection carries the expected list title' ($values.title -eq $expectedTitle) "title=$($values.title) expected=$expectedTitle"
+    } else {
+        Check 'the projection carries a list title for the supplied journal' ([bool]$values.title) "title='$($values.title)' (pass -ExpectedTitle to pin it)"
+    }
     Check 'the projection carries the header agent preset' ($values.agentPreset -eq $linHeader.agentPreset) "agentPreset=$($values.agentPreset)"
-    Check 'the model picker projection carries the recorded provider/model/effort' (
-        $values.modelSelection.next.provider -eq 'deepseek-official' -and
-        $values.modelSelection.next.model -eq 'deepseek-flash' -and
-        $values.modelSelection.next.reasoningEffort -eq 'high'
-    ) ($values.modelSelection.next | ConvertTo-Json -Compress)
-    Check 'the model picker has a retired lastUsed selection as well' ($null -ne $values.modelSelection.lastUsed) 'lastUsed missing'
+    if ($expectedProvider -and $expectedModel -and $expectedEffort) {
+        Check 'the model picker projection carries the expected provider/model/effort' (
+            $values.modelSelection.next.provider -eq $expectedProvider -and
+            $values.modelSelection.next.model -eq $expectedModel -and
+            $values.modelSelection.next.reasoningEffort -eq $expectedEffort
+        ) ($values.modelSelection.next | ConvertTo-Json -Compress)
+    } else {
+        Check 'the model picker projection names a provider and model' (
+            [bool]$values.modelSelection.next.provider -and [bool]$values.modelSelection.next.model
+        ) ($values.modelSelection.next | ConvertTo-Json -Compress)
+    }
+    if (-not $LinJournal) {
+        Check 'the model picker has a retired lastUsed selection as well' ($null -ne $values.modelSelection.lastUsed) 'lastUsed missing'
+    } else {
+        Record ('model picker lastUsed: ' + ($values.modelSelection.lastUsed | ConvertTo-Json -Compress))
+    }
     Check 'the permission badge projection carries the workspace-write preset' ($values.permissions.currentValue -eq 'workspace-write') "permissions=$($values.permissions.currentValue)"
     Check 'the projection records the lin workshop working directory' ($values.workingDirectory -eq $linHeader.cwd) "workingDirectory=$($values.workingDirectory)"
 
@@ -768,12 +806,27 @@ try {
         [long]$events.cursor -eq $linLastSeq -and $records.Count -eq $linEventCount
     ) "cursor=$($events.cursor) records=$($records.Count) expected=$linEventCount"
     $eventTypes = @($records | ForEach-Object { $_.event.type })
-    Check 'the opened transcript starts at the creation state row (model/selection)' ($eventTypes[0] -eq 'model/selection') "first=$($eventTypes[0])"
-    Check 'the opened transcript carries the human prompt' (@($eventTypes | Where-Object { $_ -eq 'user/message' }).Count -eq 1) "user/message=$(@($eventTypes | Where-Object { $_ -eq 'user/message' }).Count)"
+    if ($LinJournal) {
+        Check 'the supplied transcript starts at a durable creation state row' (
+            @('model/selection', 'sandbox/mode', 'approval/policy', 'permission/preset') -contains $eventTypes[0]
+        ) "first=$($eventTypes[0])"
+        Check 'the supplied transcript carries at least one human prompt' (
+            @($eventTypes | Where-Object { $_ -eq 'user/message' }).Count -ge 1
+        ) "user/message=$(@($eventTypes | Where-Object { $_ -eq 'user/message' }).Count)"
+    } else {
+        Check 'the opened transcript starts at the creation state row (model/selection)' ($eventTypes[0] -eq 'model/selection') "first=$($eventTypes[0])"
+        Check 'the opened transcript carries the human prompt' (@($eventTypes | Where-Object { $_ -eq 'user/message' }).Count -eq 1) "user/message=$(@($eventTypes | Where-Object { $_ -eq 'user/message' }).Count)"
+    }
     Check 'the opened transcript ends on a closed turn' (@($eventTypes)[-1] -eq 'turn/end') "last=$(@($eventTypes)[-1])"
     $linEventsText = $linEvents.result | ConvertTo-Json -Depth 16 -Compress
-    Check 'the transcript replays the mock assistant answer' ($linEventsText.IndexOf('Offline M2 mock turn complete.') -ge 0) 'final answer missing'
-    Check 'the transcript replays the tool result marker' ($linEventsText.IndexOf('LIN_M2_MARKER') -ge 0) 'tool marker missing'
+    if ($LinJournal) {
+        Check 'the supplied transcript carries an assistant message' (
+            ($linEventsText.IndexOf('assistant/message') -ge 0) -or (@($eventTypes | Where-Object { $_ -eq 'assistant/message' }).Count -ge 1)
+        ) 'no assistant message in the transcript'
+    } else {
+        Check 'the transcript replays the mock assistant answer' ($linEventsText.IndexOf('Offline M2 mock turn complete.') -ge 0) 'final answer missing'
+        Check 'the transcript replays the tool result marker' ($linEventsText.IndexOf('LIN_M2_MARKER') -ge 0) 'tool marker missing'
+    }
 
     Step 'HTTP: session-controller list/open reads (DSH-written control)'
     $controlRow = @($items | Where-Object { $_.sessionId -eq $control.Header.id })
@@ -888,6 +941,8 @@ try {
     Write-Utf8 $evidence $script:Log.ToString()
     Record "evidence written to $evidence"
     Record ("raw traces: " + ((Get-ChildItem $script:EvidenceDir -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name) -join ', '))
+    Write-Output ("EVIDENCE_ROOT=" + $WorkRoot)
+    Write-Output ("EVIDENCE_DIR=" + $script:EvidenceDir)
     Write-Output ("EVIDENCE_FILE=" + $evidence)
     if ($failed.Count -gt 0) { $exitCode = 1 } else { $exitCode = 0 }
 } catch {
@@ -900,6 +955,9 @@ try {
         $evidence = Join-Path ([System.IO.Path]::GetDirectoryName($script:EvidenceDir)) 'evidence.txt'
         try { Write-Utf8 $evidence $script:Log.ToString() } catch { }
         Write-Host "evidence written to $evidence"
+        Write-Host ("EVIDENCE_ROOT=" + $WorkRoot)
+        Write-Host ("EVIDENCE_DIR=" + $script:EvidenceDir)
+        Write-Host ("EVIDENCE_FILE=" + $evidence)
     }
     $exitCode = 1
 } finally {

@@ -38,6 +38,9 @@ mock/server logs) plus `session-list.json`. The run prints `EVIDENCE_FILE=...` l
 | `-DshApp` / `-NodePath` | `C:\Linhome\app` / `C:\Linhome\runtime\node.exe` | installed tree / runtime |
 | `-LiveHome` / `-LiveSessions` | `C:\Linhome\home` / `<LiveHome>\sessions` | live tree, read-only |
 | `-LinJournal` | *(generate)* | reuse a `lin` journal instead of a fresh loopback-mock turn |
+| `-ExpectedTitle` | *(prompt-derived)* | projection title to require with `-LinJournal`; empty = presence-only check |
+| `-ExpectedAgentPreset` | `standard` for a generated session | header agentPreset to require |
+| `-ExpectedProvider` / `-ExpectedModel` / `-ExpectedEffort` | `deepseek-official` / `deepseek-flash` / `high` for a generated session | model picker projection to require |
 | `-ControlJournal` | *(auto-pick)* | override the native DSH control journal |
 | `-Port` | `0` | `5363` (the live port) is rejected |
 | `-TimeoutSeconds` | `180` | startup URL-line deadline |

@@ -51,6 +51,13 @@ options:
                         https://api.deepseek.com/anthropic). A loopback URL
                         (127.0.0.1/localhost) addresses a local inference
                         server and needs no API key.
+  --context-window <n>  routed context window in tokens. On the local route the
+                        default is the sidecar's own window (GET /props, else
+                        the PID record's ctxSize, else 8192), and the recorded
+                        request/context row uses it. A request that does not fit
+                        is trimmed tool-results-first, then history, and fails
+                        cleanly with a CONTEXT_PREFLIGHT error instead of being
+                        sent (nothing is ever silently truncated).
   --local-cache-root <dir>
                         local runtime state root for provenance and telemetry
                         (default: $LIN_LOCAL_CACHE, else the repository cache)
@@ -83,7 +90,8 @@ options:
                         threshold (manual compaction is "lin compact")
   --compact-context-window <n>
                         routed context window for the pressure estimate
-                        (default: the log's request/context row, else 1048576)
+                        (default: the local sidecar's window, else the log's
+                        request/context row, else 1048576)
   --compact-threshold-ratio <f>
                         window fraction that triggers auto compaction
                         (default 0.8)
@@ -101,6 +109,12 @@ options:
   --compact-keep-snapshots <n>
                         restore points kept under <home>/snapshots after a
                         successful auto compaction (0 keeps all)
+  --compact-allow-small-model
+                        let --compact-auto compact with a local summarizer below
+                        the recommended 7B+ checkpoint-continuation tier
+                        (default: the automatic policy refuses, because a
+                        checkpoint a small model cannot continue wedges the
+                        session; manual "lin compact" warns and proceeds)
 
 For a non-loopback endpoint the API key is read from the DEEPSEEK_API_KEY
 environment variable only; it is never written to the journal, the workspace,
@@ -319,12 +333,16 @@ func parseNonNegativeInteger(name, value string) (int64, error) {
 // --compact-auto nothing runs automatically (manual compaction is `lin compact`).
 func compactConfigFromFlags(flags *parsedFlags) (*chat.CompactConfig, error) {
 	compact := &chat.CompactConfig{
-		Auto: flags.bools["compact-auto"],
+		Auto:            flags.bools["compact-auto"],
+		AllowSmallModel: flags.bools["compact-allow-small-model"],
 		// Unset headroom means the DSH policy default; an explicit
 		// --compact-headroom-tokens value (including 0) overrides it below.
 		HeadroomTokens: chat.DefaultHeadroomTokens,
 	}
 	configured := compact.Auto
+	if compact.AllowSmallModel {
+		configured = true
+	}
 	if value, present := flags.values["compact-context-window"]; present {
 		parsed, err := parsePositiveInteger("--compact-context-window", value)
 		if err != nil {

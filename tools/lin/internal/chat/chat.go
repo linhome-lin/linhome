@@ -51,6 +51,16 @@ type Config struct {
 	Provider string
 	// BaseURL is the Messages root; flag/env supply it for tests.
 	BaseURL string
+	// ContextWindow is the routed model's real context window in tokens. On the
+	// local route it is read from the running sidecar (/props) or its PID record
+	// and recorded on request/context; 0 means unknown, in which case the local
+	// route records no window and sends no preflighted request. A remote route
+	// keeps the shipped harness default.
+	ContextWindow int
+	// TokenCounter optionally returns the exact token count of one text chunk.
+	// The local CLI wires llama.cpp's POST /tokenize here; nil (or an error)
+	// falls back to the conservative UTF-8 estimate.
+	TokenCounter func(ctx context.Context, text string) (int, error)
 	// APIKey is read by the CLI from DEEPSEEK_API_KEY only.
 	APIKey string
 	// AuthHeader is "authorization" (Bearer) or "x-api-key".
@@ -128,6 +138,10 @@ type CompactConfig struct {
 	MaxSummaryTokens int
 	// KeepSnapshots rotates restore points; 0 keeps every snapshot.
 	KeepSnapshots int
+	// AllowSmallModel lets the automatic policy compact with a local summarizer
+	// below the recommended checkpoint-continuation model tier (the manual
+	// `lin compact` always runs and only warns).
+	AllowSmallModel bool
 }
 
 // budgetSpec projects the chat config onto the shared compaction policy.
@@ -487,6 +501,9 @@ func normalizeConfig(config Config) (Config, error) {
 		}
 		config.Compact = &clone
 	}
+	if config.ContextWindow < 0 {
+		return Config{}, errors.New("chat: context window must be zero or positive")
+	}
 	return config, nil
 }
 
@@ -645,7 +662,7 @@ func (runner *Runner) append(events ...journal.Event) ([]int64, error) {
 // triple, so another implementation's session state is never rewritten), then a
 // deterministic fallback title when the log has a human prompt but no title.
 func (runner *Runner) backfillUIState(config Config) error {
-	rows := backfillStateEvents(config, runner.writer.Events())
+	rows := backfillStateEvents(config, runner.state, runner.writer.Events())
 	if len(rows) > 0 {
 		if _, err := runner.append(rows...); err != nil {
 			return err
@@ -713,6 +730,50 @@ func (runner *Runner) switchRoute(target modelRoute) error {
 	return nil
 }
 
+// requestContextWindow is the context window recorded on `request/context`. The
+// local route records the sidecar's real window when it is known, and omits the
+// field when it is not (the shipped 1,048,576-token harness default is a lie on
+// an 8K server — docs/M8-SOAK.md §5, failure 2). A remote route keeps the
+// harness default, which is the routed provider's real order of magnitude.
+func (runner *Runner) requestContextWindow(route modelRoute) int {
+	if runner.config.ContextWindow > 0 {
+		return runner.config.ContextWindow
+	}
+	if route.local {
+		return 0
+	}
+	return defaultContextWindow
+}
+
+// emitPreflight projects one local-route preflight report onto a sink that opted
+// into it. The report is an observation, not a durable row: the journal stays
+// the DSH v4 contract.
+func (runner *Runner) emitPreflight(report PreflightReport) {
+	if runner.sink == nil {
+		return
+	}
+	if reporter, ok := runner.sink.(preflightSink); ok {
+		reporter.Preflight(report)
+	}
+}
+
+// budgetSpec is the compaction pressure/retention policy of this runner. The
+// local route's real context window is the default window so a resumed local
+// session pressures at the sidecar's size unless --compact-context-window
+// overrides it.
+func (runner *Runner) budgetSpec() BudgetSpec {
+	var spec BudgetSpec
+	if runner.config.Compact != nil {
+		spec = runner.config.Compact.budgetSpec(runner.config.MaxTokens)
+	} else {
+		spec = BudgetSpec{ReservedOutput: runner.config.MaxTokens}
+	}
+	if spec.Window <= 0 {
+		spec.Window = runner.config.ContextWindow
+	}
+	return spec
+}
+
 // RunTurn runs one user turn: the agent loop until the model stops asking for
 // tools, a terminal failure, or the step bound. Every durable event is written
 // before the corresponding projection event.
@@ -773,7 +834,7 @@ func (runner *Runner) RunTurn(ctx context.Context, userText string) Outcome {
 		context := requestContextData{
 			Provider:      runner.route.provider,
 			Model:         runner.route.model,
-			ContextWindow: defaultContextWindow,
+			ContextWindow: runner.requestContextWindow(runner.route),
 		}
 		if update := systemPromptUpdateFor(runner.route.provider, runner.route.model); update != "" {
 			context.SystemPromptUpdate = update
@@ -943,6 +1004,19 @@ func (runner *Runner) callModel(ctx context.Context, turn, step int) (*streamedC
 		MaxTokens:    runner.config.MaxTokens,
 		Effort:       runner.config.Effort,
 		CacheControl: runner.config.CacheControl,
+	}
+	if runner.route.local && runner.config.ContextWindow > 0 {
+		prepared, report, preflightErr := prepareLocalRequest(ctx, &request, runner.config.ContextWindow, runner.config.TokenCounter, preflightPolicy{
+			keepFirstMessage: runner.state != nil && runner.state.hasCheckpoint,
+			keepLastMessage:  true,
+			trimHistory:      true,
+		})
+		if preflightErr != nil {
+			runner.emitPreflight(report)
+			return nil, preflightErr
+		}
+		request = *prepared
+		runner.emitPreflight(report)
 	}
 	started := time.Now()
 	call := &streamedCall{started: started}

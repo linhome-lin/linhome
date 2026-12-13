@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,12 @@ func (rt *runtimeContext) localRouteSpec(baseURL, model string, record *local.PI
 		if strings.TrimSpace(record.Alias) != "" {
 			spec.Model = record.Alias
 		}
+		// The launcher recorded the window it started the server with; the
+		// runner records and preflights against it (M9). The exact /tokenize
+		// counter is wired here so a TUI route switch gets the same preflight as
+		// the CLI.
+		spec.ContextWindow = record.CtxSize
+		spec.TokenCounter = tuiTokenCounter(baseURL)
 	}
 	if recorder, err := rt.recorder(); err == nil {
 		telemetry := &chat.LocalTelemetry{
@@ -109,6 +116,23 @@ func (rt *runtimeContext) localRouteSpec(baseURL, model string, record *local.PI
 		return err
 	}
 	return spec
+}
+
+// tuiTokenCounter wires the running local sidecar's /tokenize endpoint into the
+// runner's context preflight. A runtime without the endpoint returns an error
+// and the preflight falls back to its conservative estimate.
+func tuiTokenCounter(baseURL string) func(ctx context.Context, text string) (int, error) {
+	client := &http.Client{Timeout: 60 * time.Second}
+	return func(ctx context.Context, text string) (int, error) {
+		count, available, err := local.CountTokens(ctx, client, baseURL, text)
+		if err != nil {
+			return 0, err
+		}
+		if !available {
+			return 0, fmt.Errorf("the pinned local runtime does not expose POST /tokenize")
+		}
+		return count, nil
+	}
 }
 
 // close releases what the context holds (nothing durable: the turn log is an

@@ -49,6 +49,9 @@ type Server struct {
 	responses  []Response
 	next       int
 	requests   []RecordedRequest
+	propsBody  string
+	tokenize   func(content string) int
+	tokenized  []string
 }
 
 // NewServer starts a mock endpoint with the given scripted responses in order.
@@ -61,11 +64,40 @@ func NewServer(responses ...Response) *Server {
 // URL is the mock base URL (pass as gateway BaseURL).
 func (server *Server) URL() string { return server.httpServer.URL }
 
+// Client returns the httptest server's HTTP client (the probe adapters take a
+// *http.Client).
+func (server *Server) Client() *http.Client { return server.httpServer.Client() }
+
 // Close stops the mock endpoint.
 func (server *Server) Close() {
 	if server.httpServer != nil {
 		server.httpServer.Close()
 	}
+}
+
+// SetProps scripts the GET /props body. An empty body leaves /props answering
+// 404, which is what a runtime that does not report its window does.
+func (server *Server) SetProps(body string) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.propsBody = body
+}
+
+// SetTokenize scripts the POST /tokenize token count. A nil counter leaves
+// /tokenize answering 404 (the pinned runtime may not expose it).
+func (server *Server) SetTokenize(count func(content string) int) {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	server.tokenize = count
+}
+
+// TokenizeRequests returns the content strings /tokenize received.
+func (server *Server) TokenizeRequests() []string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	contents := make([]string, len(server.tokenized))
+	copy(contents, server.tokenized)
+	return contents
 }
 
 // Append scripts more responses for later requests.
@@ -110,6 +142,40 @@ func (server *Server) handle(writer http.ResponseWriter, request *http.Request) 
 		return
 	case "/v1/models":
 		writeJSONResponse(writer, http.StatusOK, `{"object":"list","data":[{"id":"local-model","object":"model"}]}`)
+		return
+	case "/props":
+		server.mu.Lock()
+		propsBody := server.propsBody
+		server.mu.Unlock()
+		if propsBody == "" {
+			writeJSONResponse(writer, http.StatusNotFound, `{"error":"props are disabled on this mock"}`)
+			return
+		}
+		writeJSONResponse(writer, http.StatusOK, propsBody)
+		return
+	case "/tokenize":
+		body, _ := io.ReadAll(request.Body)
+		var payload struct {
+			Content string `json:"content"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		server.mu.Lock()
+		counter := server.tokenize
+		if counter != nil {
+			server.tokenized = append(server.tokenized, payload.Content)
+		}
+		server.mu.Unlock()
+		if counter == nil {
+			writeJSONResponse(writer, http.StatusNotFound, `{"error":"tokenize is disabled on this mock"}`)
+			return
+		}
+		count := counter(payload.Content)
+		if count < 0 {
+			count = 0
+		}
+		tokens := make([]int, count)
+		encoded, _ := json.Marshal(map[string]any{"tokens": tokens})
+		writeJSONResponse(writer, http.StatusOK, string(encoded))
 		return
 	}
 	body, _ := io.ReadAll(request.Body)
