@@ -35,7 +35,7 @@ usage:
   lin chat [options] [task words...]
   lin tui [options]
   lin compact --session-id <id> [options]
-  lin local <list|fetch|start|stop|status|test> [options]
+  lin local <list|check|fetch|start|stop|status|test> [options]
   lin version
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,

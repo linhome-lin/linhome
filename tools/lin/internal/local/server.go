@@ -62,6 +62,8 @@ type ServerConfig struct {
 	// ExtraEnv is appended to the scrubbed child environment. It exists for
 	// test harnesses and advanced operators; secrets are never inherited.
 	ExtraEnv []string
+	// Preflight overrides the start-phase check probes (tests).
+	Preflight PreflightOptions
 	// Inspector and Killer override the OS process primitives (tests).
 	Inspector ProcessInspector
 	Killer    ProcessTreeKiller
@@ -257,6 +259,12 @@ func validateExtraArgs(extra []string) ([]string, error) {
 	return filtered, nil
 }
 
+// ValidateExtraArgs is the exported guard `lin local check` uses to validate
+// planned extra llama-server arguments without starting a server.
+func ValidateExtraArgs(extra []string) ([]string, error) {
+	return validateExtraArgs(extra)
+}
+
 // Server is one owned llama-server sidecar.
 type Server struct {
 	mu        sync.Mutex
@@ -269,6 +277,7 @@ type Server struct {
 	process   *os.Process
 	startedAt time.Time
 	record    PIDRecord
+	preflight PreflightReport
 	recorded  bool
 	stopped   bool
 }
@@ -279,6 +288,34 @@ type Server struct {
 func NewServer(config ServerConfig) (*Server, error) {
 	plan, err := BuildStartPlan(config)
 	if err != nil {
+		return nil, err
+	}
+	// Start-phase preflight before anything is loaded: RAM floor, loopback and
+	// live-port/live-home guards, artifact size/digest, engine/quantization
+	// compatibility, context window, and the installed llama-server build.
+	variants, lookupErr := LookupRuntimeVariant(plan.RuntimeVariant)
+	if lookupErr != nil {
+		return nil, lookupErr
+	}
+	preflightOptions := config.Preflight
+	// VerifyFile hashes the model immediately below; the preflight size check
+	// is enough here and hashing twice would be wasted I/O.
+	preflightOptions.VerifyDigest = false
+	report := RunPreflight(context.Background(), PreflightRequest{
+		Cache:          config.Cache,
+		Phase:          PhaseStart,
+		Model:          config.ModelSpec,
+		ModelPath:      plan.ModelPath,
+		RuntimeVariant: &variants,
+		RuntimeTag:     plan.RuntimeTag,
+		ServerExe:      plan.ServerExe,
+		Host:           plan.Host,
+		Port:           plan.Port,
+		CtxSize:        plan.CtxSize,
+		ExtraArgs:      config.ExtraArgs,
+		Options:        preflightOptions,
+	})
+	if err := report.Err(); err != nil {
 		return nil, err
 	}
 	if !plan.ServerPresent {
@@ -301,11 +338,14 @@ func NewServer(config ServerConfig) (*Server, error) {
 	if killer == nil {
 		killer = OSKiller{}
 	}
-	return &Server{cache: config.Cache, plan: plan, config: config, inspector: inspector, killer: killer}, nil
+	return &Server{cache: config.Cache, plan: plan, config: config, preflight: report, inspector: inspector, killer: killer}, nil
 }
 
 // Plan returns the resolved launch plan.
 func (server *Server) Plan() StartPlan { return server.plan }
+
+// Preflight returns the start-phase check report the launch was gated on.
+func (server *Server) Preflight() PreflightReport { return server.preflight }
 
 // Args returns the exact llama-server argv (including the resolved port).
 func (server *Server) Args() []string {

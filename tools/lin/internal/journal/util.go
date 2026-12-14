@@ -31,7 +31,10 @@ import (
 // 0.9.0 (M11) added staged (chunked map-reduce) compaction for regions larger
 // than the local model window; the durable compaction rows are unchanged (see
 // docs/M11-STAGED-COMPACTION.md).
-const Version = "0.9.0"
+// 0.10.0 (M12) added the local-runtime preflight (`lin local check`, fetch/start
+// gating) and the registry compatibility metadata; no journal change (see
+// docs/LOCAL-RUNTIME.md section 12).
+const Version = "0.10.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

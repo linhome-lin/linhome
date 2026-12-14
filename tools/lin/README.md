@@ -1,10 +1,11 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
-preflight, the M10 7B local-tier validation, and the M11 staged compaction of regions larger than
-the local window on branch `lin/m11-staged` (tool version `0.9.0`):
+preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
+the local window, and the M12 local-runtime preflight/compatibility checks on branch
+`lin/m12-preflight` (tool version `0.10.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -82,6 +83,20 @@ the local window on branch `lin/m11-staged` (tool version `0.9.0`):
   The fetch also fixed two Hugging Face Xet-repository defects (LFS digest priority, CDN redirect
   following). CPU latency is the honest limit (≈6 tok/s decode, 30–71 s agentic turns); staged
   compaction above the local window remains open. Evidence: [docs/M10-7B.md](../../docs/M10-7B.md).
+- **M12 — local-runtime preflight and compatibility checks.** `internal/local` now checks the
+  machine, the artifact, and the engine/model pairing *before* it downloads or loads anything:
+  `lin local check --model <id>` is a read-only report (JSON or table) of the fetch phase (pinned
+  size/revision/SHA-256, license + URL, cache fence, free disk with margin and exact shortfall) and
+  the start phase (RAM floor from weights + KV at `-c` + runtime overhead + margin, loopback/live
+  port/live home guards, port availability, artifact size and SHA-256, engine family/minimum
+  build/quantization format/required-flags compatibility, context window, and the installed
+  `llama-server` build). `fetch` and `start` run the same checks themselves, so a wrong artifact,
+  an incompatible engine (e.g. a ternary `PTQ1_0` model on the stock `b13171` build), a
+  low-memory host, or an occupied port is refused with a classified error (exit 1/2/3/4) before a
+  multi-gigabyte download. The registry carries the compatibility metadata (engine family/minimum
+  build, quantization format, required flags, trained context, KV geometry, license and URL).
+  Evidence and the honestly-not-covered list (CUDA driver, GPU VRAM, HF reachability):
+  [docs/LOCAL-RUNTIME.md](../../docs/LOCAL-RUNTIME.md) section 12.
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -136,7 +151,7 @@ lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
 lin tui [options]
 lin compact --session-id <id> [options]
-lin local <list|fetch|start|stop|status|test> [options]
+lin local <list|check|fetch|start|stop|status|test> [options]
 lin version
 ```
 
@@ -791,6 +806,7 @@ binary.
 # from the repo root (cache: <repo>\tools\local-runtime\.cache; override with --cache-root or
 # $LIN_LOCAL_CACHE). No provider key is read on any of these paths.
 lin local list                                          # pinned models/runtimes + cache state
+lin local check --model smoke                           # read-only preflight (disk/RAM/port/engine)
 lin local fetch --model smoke                           # resolve + resume-download + verify SHA-256
 lin local start --model smoke                           # start + /health wait + PID record
 lin local status --health                               # liveness + identity + live /health
@@ -814,11 +830,46 @@ Subcommands and the flags most operators need:
 | Command | Behavior |
 |---|---|
 | `list` | Read-only: pinned model registry (size/SHA-256/quant), registered runtime variants, cache presence, latest run record. |
+| `check` | Read-only preflight: fetch-phase checks (pinned size/revision/SHA-256, license + URL, cache fence, free disk + margin) and start-phase checks (RAM floor, loopback/live-port/live-home, port availability, artifact size/SHA-256, engine family/minimum build/quantization/required flags, context window, installed `llama-server` build). `--json` prints the report; a check failure exits with the shared local codes. |
 | `fetch` | Resolve on Hugging Face, cross-check the pinned size/digest, download with resume into `.part`, verify before the atomic rename, and record the runtime zip digest in `runtime-record.json`. `--offline` trusts only the pinned identity and the cache; `--dry-run` prints the plan and does no network or writes. |
 | `start` | Install/verify the runtime + model, allocate a free loopback port (or `--port`), spawn `llama-server`, wait for `/health`, write `run/latest.json` + a timestamped record, print `BASE_URL`, the Anthropic and OpenAI endpoints, PID, logs, and the stop command. `--dry-run` prints the exact argv and paths and starts nothing. |
 | `stop` | Stops only the recorded PID after re-reading the process: command line must name `llama-server` and the recorded model, the image must be `llama-server`, the start time must match within five seconds. No force flag skips these checks. |
 | `status` | Latest record, whether the process is alive and still the recorded one, whether the port is free, optionally the live `/health`. |
 | `test` | `GET /health` and `GET /v1/models`; `--prompt` adds one explicit non-streaming Messages call. The default never prompts the model. |
+
+### Preflight and compatibility checks (M12)
+
+The runtime contract forbids loading an artifact before its identity and its engine pairing are
+established, and it forbids spending a multi-gigabyte download on a machine that cannot run the
+result. `lin local check` is that gate as a read-only command; `fetch` and `start` run the same
+checks themselves (start runs them *before* fetching/installing, then again with the real
+executable and artifact in `NewServer`).
+
+```powershell
+lin local check --model smoke                 # human-readable PASS/WARN/FAIL table
+lin local check --model qwen2.5-7b --json     # machine-readable report + exit code
+lin local check --phase fetch --model smoke   # pre-download checks only
+lin local check --model smoke --port 8080 --ctx 16384
+```
+
+- **Fetch phase:** pinned artifact size, revision, SHA-256, license + license URL, artifact URL,
+  cache fence against the live home, `--offline` cache requirement, and free disk (resume and the
+  `--runtime` archive accounted, 512 MiB margin) with the exact shortfall.
+- **Start phase:** loopback/live-port(5363)/live-home guards, port availability, model size and
+  SHA-256, the installed `llama-server --version` build against the pinned tag, runtime record
+  digest, engine family (`llama.cpp` vs the PrismML ternary fork), minimum engine build,
+  quantization format, required flags, RAM floor (weights + FP16 KV at `-c` + 1 GiB runtime
+  overhead + 512 MiB margin), and `-c` vs the model's trained window.
+- **Registry metadata:** each preset records engine family/minimum build, quantization format,
+  required flags, trained context, KV geometry, license and license URL; runtime variants record
+  their engine and the quantization formats they cannot load safely.
+- **Exit codes:** unchanged local codes; 0 pass (warnings allowed), 1 runtime/environment
+  (RAM/disk/port), 2 usage (e.g. `-c` below the minimum), 3 verification/data (bad digest, wrong
+  engine/version, missing pinned metadata), 4 safety refusal (live home, live port, non-loopback).
+- **Not covered yet:** CUDA driver compatibility, GPU VRAM floors (the RAM check is host memory),
+  Hugging Face reachability (preflight is offline), an actual load + smoke turn (a registry entry
+  is a selection policy, not a capability probe), chat-template capability, and a bind race between
+  the port check and launch.
 
 Local state (all under the cache root; the repository cache is gitignored):
 
@@ -851,6 +902,11 @@ Safety rules:
 - Downloads come from `huggingface.co`/`github.com` over HTTPS, and every artifact is verified
   against its pinned SHA-256 before use; unpinned artifacts require an explicit `--allow-unpinned`
   opt-in and still record the computed digest.
+- The preflight refuses a download or launch before it starts when the pinned identity or the
+  engine pairing does not check out: disk/RAM shortfall, missing or malformed SHA-256/license
+  metadata, a runtime build that cannot load the model's quantization (e.g. ternary `PTQ1_0` on
+  stock `llama.cpp`), a `llama-server` build that does not match the pinned tag, an occupied port,
+  or a path that overlaps the live home. Warnings never block; they name what is unverifiable.
 - Every cache/log/model path is fenced against the live home (`$DSH_HOME`, `~/.dsh`,
   `C:\Linhome\home`, `C:\Linhome`).
 - The child runs with a scrubbed environment: no `DEEPSEEK_*`/`DSH_*`/`LIN_*` or
@@ -859,8 +915,10 @@ Safety rules:
   the pinned artifact URLs. `test --prompt` is the one explicit model call.
 
 The CUDA variant is registry data for the January GPU
-(`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA. The
-launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change.
+(`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA and the
+preflight therefore has no CUDA driver or VRAM check (see the M12 "not covered" list above). The
+launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change plus a VRAM
+floor once a GPU exists.
 
 ## What is not implemented in M1/M2/M3/M5/M6/M7
 
@@ -882,7 +940,9 @@ checkpoint-continuation tier policy were delivered in M9 (see
 [docs/M9-PREFLIGHT.md](../../docs/M9-PREFLIGHT.md)); the 7B local tier that proves post-compaction
 continuation on this CPU was delivered and measured in M10 (see
 [docs/M10-7B.md](../../docs/M10-7B.md) — CPU 7B is batch-paced; a 12–16 GB GPU remains the
-interactive-host target). Still open: staged
+interactive-host target); the local-runtime preflight (fetch/start gating, `lin local check`, and
+the registry compatibility metadata) was delivered in M12 (see
+[docs/LOCAL-RUNTIME.md](../../docs/LOCAL-RUNTIME.md) section 12). Still open: staged
 compaction of a region larger than the local window, interactive approvals (and a
 permission-policy switcher), mouse
 support, images/attachments and Markdown rendering, `/fork` branching, background

@@ -18,6 +18,7 @@ const localUsage = `lin local — local llama.cpp runtime owner (pinned sidecar 
 
 commands:
   list     pinned models and runtime variants, cache state, latest run record
+  check    preflight: disk, RAM, port, live-home, engine/quantization compatibility
   fetch    resolve + verify + download a pinned model (and optionally the runtime)
   start    install/verify, start the sidecar on 127.0.0.1, wait for /health, record the PID
   stop     stop only the recorded PID after re-validating its identity
@@ -35,6 +36,40 @@ const localListUsage = `usage: lin local list [--cache-root <dir>] [--json]
 Prints the pinned model registry, the registered llama.cpp runtime variants, the
 cache presence of each, and the latest run record. Read-only: nothing is
 downloaded, started, or written.
+`
+
+const localCheckUsage = `usage: lin local check [options] [-- <extra llama-server args>...]
+
+Runs the local-runtime preflight without downloading, installing, writing, or
+starting anything. The fetch phase checks the pinned artifact identity (size,
+revision, SHA-256), the recorded license/URL, the cache fence, and the free disk
+the download needs plus a margin. The start phase checks the loopback/live-port/
+live-home guards, the RAM floor (weights + KV at -c + runtime overhead + margin),
+the model/runtime engine family, minimum engine build, quantization format and
+required flags, the context window, and the installed llama-server build.
+
+options:
+  --model <name>        pinned preset (default: smoke)
+  --model-path <file>   explicit GGUF path (no pinned-size check when no preset is named)
+  --repo <org/repo>     custom GGUF repository instead of a preset
+  --file <file.gguf>    custom GGUF filename (required with --repo)
+  --revision <rev>      repository revision (default: main)
+  --sha256 <hex>        expected LFS SHA-256 for a custom model
+  --size <bytes>        expected size for a custom model
+  --exe <file>          explicit llama-server executable to check
+  --variant <name>      runtime variant (default: cpu)
+  --release-tag <tag>   llama.cpp release tag (default: b13171)
+  --ctx <n>             context size to check (default: the preset hint)
+  --port <n>            loopback port to check (default: ephemeral)
+  --phase <phase>       fetch, start, or all (default: all)
+  --allow-unpinned      allow an artifact without a published checksum
+  --cache-root <dir>    local runtime state root
+  --json                machine-readable report
+  --                    extra llama-server args to include in the required-flag check
+
+Passing a check exits 0; a blocking failure exits with the shared local codes
+(1 runtime, 2 usage, 3 verification/data, 4 safety refusal). Warnings do not
+block.
 `
 
 const localFetchUsage = `usage: lin local fetch [options]
@@ -134,6 +169,8 @@ func runLocal(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "list":
 		return runLocalList(args[1:], stdout, stderr)
+	case "check":
+		return runLocalCheck(args[1:], stdout, stderr)
 	case "fetch":
 		return runLocalFetch(args[1:], stdout, stderr)
 	case "start":
@@ -309,6 +346,186 @@ func printLocalRecordSummary(stdout io.Writer, record *local.PIDRecord) {
 	printField(stdout, "stderr-log", record.StderrLog)
 }
 
+// runLocalCheck runs the preflight without fetching, installing, writing, or
+// starting anything.
+func runLocalCheck(args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprint(stdout, localCheckUsage)
+		return exitOK
+	}
+	spec := localCommonUsageFlags()
+	for name, definition := range map[string]flagSpec{
+		"model":          {kind: flagValue},
+		"model-path":     {kind: flagValue},
+		"repo":           {kind: flagValue},
+		"file":           {kind: flagValue},
+		"revision":       {kind: flagValue},
+		"sha256":         {kind: flagValue},
+		"size":           {kind: flagValue},
+		"exe":            {kind: flagValue},
+		"variant":        {kind: flagValue},
+		"release-tag":    {kind: flagValue},
+		"ctx":            {kind: flagValue},
+		"port":           {kind: flagValue},
+		"phase":          {kind: flagValue},
+		"allow-unpinned": {kind: flagBool},
+	} {
+		spec[name] = definition
+	}
+	flags, err := parseFlags(args, spec)
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	cache, err := localCacheFromFlags(flags)
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	phase, err := localCheckPhase(flags.values["phase"])
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	modelPath := strings.TrimSpace(flags.values["model-path"])
+	explicitOnly := modelPath != "" &&
+		strings.TrimSpace(flags.values["model"]) == "" &&
+		strings.TrimSpace(flags.values["repo"]) == "" &&
+		strings.TrimSpace(flags.values["file"]) == ""
+	var modelSpec *local.ModelSpec
+	if !explicitOnly {
+		parsed, specErr := localFetchModelSpec(flags)
+		if specErr != nil {
+			return localFail(stderr, specErr)
+		}
+		modelSpec = &parsed
+		if modelPath == "" {
+			modelPath = cache.ModelPath(parsed)
+		}
+	}
+	variantName := strings.TrimSpace(flags.values["variant"])
+	if variantName == "" {
+		variantName = "cpu"
+	}
+	variant, err := local.LookupRuntimeVariant(variantName)
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	extraArgs, err := local.ValidateExtraArgs(flags.positional)
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	ctxSize, err := localOptionalInt("--ctx", flags.values["ctx"])
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	port, err := localOptionalInt("--port", flags.values["port"])
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	report := local.RunPreflight(context.Background(), local.PreflightRequest{
+		Cache:          cache,
+		Phase:          phase,
+		Model:          modelSpec,
+		ModelPath:      modelPath,
+		RuntimeVariant: &variant,
+		RuntimeTag:     flags.values["release-tag"],
+		ServerExe:      strings.TrimSpace(flags.values["exe"]),
+		Port:           port,
+		CtxSize:        ctxSize,
+		ExtraArgs:      extraArgs,
+		AllowUnpinned:  flags.bools["allow-unpinned"],
+		Options:        local.PreflightOptions{VerifyDigest: true},
+	})
+	reportErr := report.Err()
+	exitCode := exitOK
+	result := "OK"
+	if reportErr != nil {
+		exitCode = classifyExitCode(reportErr)
+		result = "FAILED"
+	}
+	if flags.bools["json"] {
+		payload := struct {
+			CacheRoot string                `json:"cacheRoot"`
+			Phase     string                `json:"phase"`
+			Result    string                `json:"result"`
+			Summary   string                `json:"summary"`
+			ExitCode  int                   `json:"exitCode"`
+			Preflight local.PreflightReport `json:"preflight"`
+			Error     string                `json:"error,omitempty"`
+		}{
+			CacheRoot: cache.Root(), Phase: string(report.Phase), Result: result,
+			Summary: report.Summary(), ExitCode: exitCode, Preflight: report,
+		}
+		if reportErr != nil {
+			payload.Error = reportErr.Error()
+		}
+		if code := writeJSON(stdout, stderr, payload); code != exitOK {
+			return code
+		}
+		return exitCode
+	}
+	printField(stdout, "cache-root", cache.Root())
+	printField(stdout, "phase", string(report.Phase))
+	if modelSpec != nil {
+		printField(stdout, "model", modelSpec.Name)
+	}
+	if modelPath != "" {
+		printField(stdout, "model-path", modelPath)
+	}
+	fmt.Fprintln(stdout)
+	printPreflightReport(stdout, report)
+	fmt.Fprintln(stdout)
+	printField(stdout, "RESULT", report.Summary())
+	if reportErr != nil {
+		fmt.Fprintf(stderr, "lin local: %v\n", reportErr)
+		return exitCode
+	}
+	return exitOK
+}
+
+// localCheckPhase parses the --phase option.
+func localCheckPhase(value string) (local.CheckPhase, error) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "all":
+		return local.PhaseAll, nil
+	case "fetch":
+		return local.PhaseFetch, nil
+	case "start":
+		return local.PhaseStart, nil
+	default:
+		return "", journal.Usagef("option --phase must be fetch, start, or all (got %q)", value)
+	}
+}
+
+// printPreflightWarnings reports the non-blocking checks on stderr. quiet keeps
+// the machine-readable stdout clean.
+func printPreflightWarnings(writer io.Writer, report *local.PreflightReport, quiet bool) {
+	if quiet || report == nil {
+		return
+	}
+	for _, check := range report.Warnings() {
+		fmt.Fprintf(writer, "  note: %s (%s): %s\n", check.Name, check.Phase, check.Detail)
+	}
+}
+
+// printPreflightReport renders the full check table.
+func printPreflightReport(writer io.Writer, report local.PreflightReport) {
+	fmt.Fprintf(writer, "preflight (%s):\n", report.Phase)
+	for _, check := range report.Checks {
+		class := ""
+		if check.Status == local.StatusFail {
+			class = " [" + string(check.Class) + "]"
+		}
+		fmt.Fprintf(writer, "  %-4s %-5s %-20s %s%s\n", check.Status, check.Phase, check.Name, check.Detail, class)
+	}
+}
+
+// localPreflightSummary summarizes an optional report (nil-safe).
+func localPreflightSummary(report *local.PreflightReport) string {
+	if report == nil {
+		return "(not run)"
+	}
+	return report.Summary()
+}
+
 // runLocalFetch resolves, downloads, and verifies artifacts.
 func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 	if wantsHelp(args) {
@@ -348,30 +565,9 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return localFail(stderr, err)
 	}
-	progress := newLocalProgress(stderr)
-	fetchOptions := local.FetchOptions{
-		Cache:         cache,
-		Offline:       flags.bools["offline"],
-		DryRun:        flags.bools["dry-run"],
-		Force:         flags.bools["force"],
-		AllowUnpinned: flags.bools["allow-unpinned"],
-		Progress:      progress.report,
-	}
-	var result local.FetchResult
-	if !flags.bools["dry-run"] || flags.bools["offline"] {
-		result, err = local.FetchModel(context.Background(), modelSpec, fetchOptions)
-		if err != nil {
-			return localFail(stderr, err)
-		}
-	} else {
-		result = local.FetchResult{
-			Name: modelSpec.Name, Preset: modelSpec.Name, Repo: modelSpec.Repo,
-			File: modelSpec.File, Revision: modelSpec.Revision, URL: modelSpec.ResolveURL(),
-			Path: cache.ModelPath(modelSpec), Size: modelSpec.Size, SHA256: modelSpec.SHA256,
-			Status: "DRY-RUN", Offline: false,
-		}
-	}
-	var runtimeResult *local.RuntimeInstall
+	// Resolve the runtime variant before the fetch so the fetch-phase preflight
+	// can count the runtime archive in the free-disk requirement.
+	var runtimeVariant *local.RuntimeVariant
 	if flags.bools["runtime"] {
 		variantName := flags.values["variant"]
 		if variantName == "" {
@@ -381,14 +577,33 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 		if variantErr != nil {
 			return localFail(stderr, variantErr)
 		}
+		runtimeVariant = &variant
+	}
+	progress := newLocalProgress(stderr)
+	fetchOptions := local.FetchOptions{
+		Cache:          cache,
+		Offline:        flags.bools["offline"],
+		DryRun:         flags.bools["dry-run"],
+		Force:          flags.bools["force"],
+		AllowUnpinned:  flags.bools["allow-unpinned"],
+		Progress:       progress.report,
+		RuntimeVariant: runtimeVariant,
+		RuntimeTag:     flags.values["release-tag"],
+	}
+	result, err := local.FetchModel(context.Background(), modelSpec, fetchOptions)
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	var runtimeResult *local.RuntimeInstall
+	if runtimeVariant != nil {
 		if flags.bools["dry-run"] {
 			runtimeResult = &local.RuntimeInstall{
-				ReleaseTag: local.ReleaseTag, Variant: variant.Name, Asset: variant.AssetName,
-				URL: variant.DownloadURL(flags.values["release-tag"]), Path: cache.ServerExe(local.ReleaseTag, variant.Name),
+				ReleaseTag: local.ReleaseTag, Variant: runtimeVariant.Name, Asset: runtimeVariant.AssetName,
+				URL: runtimeVariant.DownloadURL(flags.values["release-tag"]), Path: cache.ServerExe(local.ReleaseTag, runtimeVariant.Name),
 				Status: "DRY-RUN",
 			}
 		} else {
-			install, installErr := local.InstallRuntime(context.Background(), variant, local.InstallOptions{
+			install, installErr := local.InstallRuntime(context.Background(), *runtimeVariant, local.InstallOptions{
 				Cache:         cache,
 				Tag:           flags.values["release-tag"],
 				NoDownload:    flags.bools["offline"],
@@ -409,6 +624,7 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 		}
 		return writeJSON(stdout, stderr, output)
 	}
+	printPreflightWarnings(stderr, result.Preflight, false)
 	printField(stdout, "model", result.Path)
 	printField(stdout, "repo", fmt.Sprintf("%s @ %s", result.Repo, result.Revision))
 	if result.Commit != "" {
@@ -417,6 +633,7 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 	printField(stdout, "bytes", strconv.FormatInt(result.Size, 10))
 	printField(stdout, "sha256", result.SHA256)
 	printField(stdout, "status", result.Status)
+	printField(stdout, "preflight", localPreflightSummary(result.Preflight))
 	if runtimeResult != nil {
 		printField(stdout, "runtime", runtimeResult.Path)
 		printField(stdout, "runtime-asset", runtimeResult.Asset)
@@ -517,48 +734,6 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return localFail(stderr, err)
 	}
-	var modelFetch *local.FetchResult
-	if !flags.bools["dry-run"] && modelPath == "" {
-		if !flags.bools["no-download"] {
-			progress := newLocalProgress(stderr)
-			fetched, fetchErr := local.FetchModel(context.Background(), *modelSpec, local.FetchOptions{
-				Cache:         cache,
-				Offline:       flags.bools["offline"],
-				AllowUnpinned: flags.bools["allow-unpinned"],
-				Progress:      progress.report,
-			})
-			if fetchErr != nil {
-				return localFail(stderr, fetchErr)
-			}
-			modelFetch = &fetched
-			modelPath = fetched.Path
-		}
-	}
-	if modelPath == "" && modelSpec != nil {
-		modelPath = cache.ModelPath(*modelSpec)
-	}
-	var runtimeInstall *local.RuntimeInstall
-	if !flags.bools["dry-run"] && strings.TrimSpace(flags.values["exe"]) == "" {
-		variantName := flags.values["variant"]
-		if variantName == "" {
-			variantName = "cpu"
-		}
-		variant, variantErr := local.LookupRuntimeVariant(variantName)
-		if variantErr != nil {
-			return localFail(stderr, variantErr)
-		}
-		installed, installErr := local.InstallRuntime(context.Background(), variant, local.InstallOptions{
-			Cache:         cache,
-			Tag:           flags.values["release-tag"],
-			NoDownload:    flags.bools["no-download"] || flags.bools["offline"],
-			AllowUnpinned: flags.bools["allow-unpinned"],
-			Progress:      newLocalProgress(stderr).report,
-		})
-		if installErr != nil {
-			return localFail(stderr, installErr)
-		}
-		runtimeInstall = &installed
-	}
 	port, err := localOptionalInt("--port", flags.values["port"])
 	if err != nil {
 		return localFail(stderr, err)
@@ -574,6 +749,81 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 	gpuLayers, err := localOptionalInt("--gpu-layers", flags.values["gpu-layers"])
 	if err != nil {
 		return localFail(stderr, err)
+	}
+	variantName := strings.TrimSpace(flags.values["variant"])
+	if variantName == "" {
+		variantName = "cpu"
+	}
+	variant, err := local.LookupRuntimeVariant(variantName)
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	plannedExe := strings.TrimSpace(flags.values["exe"])
+	if plannedExe == "" {
+		plannedExe = cache.ServerExe(flags.values["release-tag"], variant.Name)
+	}
+	plannedModelPath := modelPath
+	if plannedModelPath == "" && modelSpec != nil {
+		plannedModelPath = cache.ModelPath(*modelSpec)
+	}
+	// The start-phase preflight runs before the fetch/install: an insufficient
+	// RAM floor, an incompatible engine, an occupied port, or a live-home path
+	// refuses here instead of after a multi-gigabyte download.
+	preflight := local.RunPreflight(context.Background(), local.PreflightRequest{
+		Cache:          cache,
+		Phase:          local.PhaseStart,
+		Model:          modelSpec,
+		ModelPath:      plannedModelPath,
+		RuntimeVariant: &variant,
+		RuntimeTag:     flags.values["release-tag"],
+		ServerExe:      plannedExe,
+		Port:           port,
+		CtxSize:        ctxSize,
+		ExtraArgs:      extraArgs,
+		Options:        local.PreflightOptions{SkipVersionProbe: flags.bools["dry-run"]},
+	})
+	printPreflightWarnings(stderr, &preflight, flags.bools["json"])
+	if preflightErr := preflight.Err(); preflightErr != nil {
+		return localFail(stderr, preflightErr)
+	}
+	var modelFetch *local.FetchResult
+	if !flags.bools["dry-run"] && modelPath == "" {
+		if !flags.bools["no-download"] {
+			progress := newLocalProgress(stderr)
+			fetchOptions := local.FetchOptions{
+				Cache:         cache,
+				Offline:       flags.bools["offline"],
+				AllowUnpinned: flags.bools["allow-unpinned"],
+				Progress:      progress.report,
+			}
+			if strings.TrimSpace(flags.values["exe"]) == "" {
+				fetchOptions.RuntimeVariant = &variant
+				fetchOptions.RuntimeTag = flags.values["release-tag"]
+			}
+			fetched, fetchErr := local.FetchModel(context.Background(), *modelSpec, fetchOptions)
+			if fetchErr != nil {
+				return localFail(stderr, fetchErr)
+			}
+			modelFetch = &fetched
+			modelPath = fetched.Path
+		}
+	}
+	if modelPath == "" && modelSpec != nil {
+		modelPath = cache.ModelPath(*modelSpec)
+	}
+	var runtimeInstall *local.RuntimeInstall
+	if !flags.bools["dry-run"] && strings.TrimSpace(flags.values["exe"]) == "" {
+		installed, installErr := local.InstallRuntime(context.Background(), variant, local.InstallOptions{
+			Cache:         cache,
+			Tag:           flags.values["release-tag"],
+			NoDownload:    flags.bools["no-download"] || flags.bools["offline"],
+			AllowUnpinned: flags.bools["allow-unpinned"],
+			Progress:      newLocalProgress(stderr).report,
+		})
+		if installErr != nil {
+			return localFail(stderr, installErr)
+		}
+		runtimeInstall = &installed
 	}
 	config := local.ServerConfig{
 		Cache:          cache,
@@ -595,7 +845,7 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 		if planErr != nil {
 			return localFail(stderr, planErr)
 		}
-		output := map[string]any{"plan": plan, "cacheRoot": cache.Root()}
+		output := map[string]any{"plan": plan, "cacheRoot": cache.Root(), "preflight": preflight}
 		if modelSpec != nil {
 			output["preset"] = modelSpec.Name
 		}
@@ -614,6 +864,7 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 		printField(stdout, "ctx/threads/ngl", fmt.Sprintf("%d / %d / %d", plan.CtxSize, plan.Threads, plan.GPULayers))
 		printField(stdout, "stdout-log", plan.StdoutLog)
 		printField(stdout, "stderr-log", plan.StderrLog)
+		printField(stdout, "preflight", preflight.Summary())
 		printField(stdout, "RESULT", "DRY-RUN (nothing downloaded or started)")
 		return exitOK
 	}

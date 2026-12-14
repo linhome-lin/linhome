@@ -76,6 +76,39 @@ const (
 
 	// ReleaseDownloadBaseURL serves pinned llama.cpp release assets.
 	ReleaseDownloadBaseURL = "https://github.com/ggml-org/llama.cpp/releases/download"
+
+	// EngineLlamaCPP is the stock ggml-org llama.cpp engine family: the builds
+	// published as releases such as the pinned b13171 CPU build.
+	EngineLlamaCPP = "llama.cpp"
+
+	// EnginePrismMLLlamaCPP is PrismML's patched llama.cpp fork, the only engine
+	// that loads the ternary packings (PTQ1_0 / PQ2_0). Stock llama.cpp rejects
+	// them as unknown tensor types; some older stock builds load a related
+	// packing without applying the required activation rotation and produce
+	// garbage without an error. A registry entry that requires the fork must
+	// therefore refuse a stock runtime during the start preflight instead of
+	// loading a wrong artifact.
+	EnginePrismMLLlamaCPP = "prismml-llama.cpp"
+
+	// DefaultKVBytesPerToken is the conservative FP16 KV-cache cost per token
+	// used when a registry entry carries no KV geometry. It is deliberately high
+	// (the measured 27B-class figure, ~64 KiB/token) so an unknown model is
+	// refused on a machine that cannot hold it rather than loaded and OOM-killed.
+	DefaultKVBytesPerToken int64 = 64 << 10
+
+	// RuntimeOverheadBytes is the memory the pinned CPU llama-server needs beyond
+	// the weights and KV cache: context and compute buffers, tokenizer, mmap
+	// bookkeeping. It is a conservative 1 GiB, consistent with the openset-llm
+	// measurement of 7.17 GiB used for a 5.95 GB model at 4K context.
+	RuntimeOverheadBytes int64 = 1 << 30
+
+	// RAMSafetyMarginBytes is the free-memory margin a start must leave on top of
+	// the computed floor so unrelated processes have room while the model loads.
+	RAMSafetyMarginBytes int64 = 512 << 20
+
+	// DiskSafetyMarginBytes is the free-disk margin a fetch must leave on top of
+	// the bytes it is about to write.
+	DiskSafetyMarginBytes int64 = 512 << 20
 )
 
 // Artifact hosts the fetch layer may contact. HTTPS only; a redirect may leave
@@ -110,9 +143,61 @@ type ModelSpec struct {
 	ParamsB float64
 	// CtxHint is the context size the local preset suggests for this model.
 	CtxHint int
+	// Engine is the engine family the artifact requires: EngineLlamaCPP for a
+	// stock GGUF quantization, EnginePrismMLLlamaCPP for the ternary packings.
+	// Empty means unknown (an operator-supplied explicit model); the start
+	// preflight then warns instead of refusing.
+	Engine string
+	// MinEngineTag is the oldest llama.cpp release tag known to load the artifact
+	// safely (e.g. "b11556" for the Q2_0 Hadamard activation runtime). Empty
+	// skips the version comparison.
+	MinEngineTag string
+	// RequiredFlags are llama-server flags the artifact needs. The launcher must
+	// pass each one, either from its managed argv or from operator extra args.
+	RequiredFlags []string
+	// MaxCtx is the model's trained context window in tokens (0 = unknown).
+	MaxCtx int
+	// Layers, KVHeads, and HeadDim describe the KV-cache geometry used to
+	// estimate the start RAM floor: 2 * Layers * KVHeads * HeadDim * 2 bytes per
+	// token for an FP16 KV cache.
+	Layers  int
+	KVHeads int
+	HeadDim int
+	// License is the SPDX identifier recorded for the artifact.
+	License string
+	// LicenseURL is the HTTPS page the license was read from.
+	LicenseURL string
+	// FromRegistry marks a pinned preset. A custom --repo/--file spec is not part
+	// of the registry and gets warnings instead of hard metadata refusals.
+	FromRegistry bool
 	// Comment is the operator-facing note; the smoke model is not a production
 	// brain.
 	Comment string
+}
+
+// KVBytesPerToken estimates the FP16 KV-cache cost of one token. A registry
+// entry with the KV geometry uses its exact shape; an unknown model falls back
+// to the conservative constant so a preflight refusal errs on the safe side.
+func (spec ModelSpec) KVBytesPerToken() int64 {
+	if spec.Layers > 0 && spec.KVHeads > 0 && spec.HeadDim > 0 {
+		return int64(2 * spec.Layers * spec.KVHeads * spec.HeadDim * 2)
+	}
+	return DefaultKVBytesPerToken
+}
+
+// KVBytesAt estimates the FP16 KV-cache size for a context window.
+func (spec ModelSpec) KVBytesAt(ctxSize int) int64 {
+	if ctxSize <= 0 {
+		ctxSize = DefaultCtxSize
+	}
+	return spec.KVBytesPerToken() * int64(ctxSize)
+}
+
+// RAMFloorBytes estimates the memory a start needs: the weights, the KV cache at
+// ctxSize, and the runtime overhead. It does not include the safety margin; the
+// preflight adds that before comparing against available RAM.
+func (spec ModelSpec) RAMFloorBytes(modelBytes int64, ctxSize int) int64 {
+	return modelBytes + spec.KVBytesAt(ctxSize) + RuntimeOverheadBytes
 }
 
 // modelRegistry is the pinned model table. Values match
@@ -129,20 +214,39 @@ var modelRegistry = []ModelSpec{
 		Family:   "Qwen2.5",
 		ParamsB:  0.5,
 		CtxHint:  8192,
-		Comment:  "0.5B CPU smoke model; not a production brain",
+		Engine:   EngineLlamaCPP,
+		// Qwen2.5 ships a 32K-token trained window (YaRN-extended beyond that).
+		MaxCtx:        32768,
+		Layers:        24,
+		KVHeads:       2,
+		HeadDim:       64,
+		License:       "Apache-2.0",
+		LicenseURL:    "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+		RequiredFlags: []string{"--jinja"},
+		FromRegistry:  true,
+		Comment:       "0.5B CPU smoke model; not a production brain",
 	},
 	{
-		Name:     "qwen2.5-1.5b",
-		Repo:     "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-		File:     "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-		Revision: "main",
-		Size:     1117320736,
-		SHA256:   "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
-		Quant:    "Q4_K_M",
-		Family:   "Qwen2.5",
-		ParamsB:  1.5,
-		CtxHint:  8192,
-		Comment:  "1.5B CPU smoke model with a tool-capable template",
+		Name:          "qwen2.5-1.5b",
+		Repo:          "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+		File:          "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+		Revision:      "main",
+		Size:          1117320736,
+		SHA256:        "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
+		Quant:         "Q4_K_M",
+		Family:        "Qwen2.5",
+		ParamsB:       1.5,
+		CtxHint:       8192,
+		Engine:        EngineLlamaCPP,
+		MaxCtx:        32768,
+		Layers:        28,
+		KVHeads:       2,
+		HeadDim:       128,
+		License:       "Apache-2.0",
+		LicenseURL:    "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+		RequiredFlags: []string{"--jinja"},
+		FromRegistry:  true,
+		Comment:       "1.5B CPU smoke model with a tool-capable template",
 	},
 	{
 		// The official Qwen2.5-7B-Instruct-GGUF repository publishes its
@@ -150,17 +254,26 @@ var modelRegistry = []ModelSpec{
 		// verified file per preset, so M10 pins the widely used single-file
 		// repack of the same Q4_K_M weights. The checkpoint-continuation
 		// tier is measured against this artifact in docs/M10-7B.md.
-		Name:     "qwen2.5-7b",
-		Repo:     "bartowski/Qwen2.5-7B-Instruct-GGUF",
-		File:     "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-		Revision: "main",
-		Size:     4683074240,
-		SHA256:   "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
-		Quant:    "Q4_K_M",
-		Family:   "Qwen2.5",
-		ParamsB:  7,
-		CtxHint:  8192,
-		Comment:  "7B CPU checkpoint-continuation tier target; slow but the minimum local daily brain",
+		Name:          "qwen2.5-7b",
+		Repo:          "bartowski/Qwen2.5-7B-Instruct-GGUF",
+		File:          "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+		Revision:      "main",
+		Size:          4683074240,
+		SHA256:        "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+		Quant:         "Q4_K_M",
+		Family:        "Qwen2.5",
+		ParamsB:       7,
+		CtxHint:       8192,
+		Engine:        EngineLlamaCPP,
+		MaxCtx:        32768,
+		Layers:        28,
+		KVHeads:       4,
+		HeadDim:       128,
+		License:       "Apache-2.0",
+		LicenseURL:    "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF",
+		RequiredFlags: []string{"--jinja"},
+		FromRegistry:  true,
+		Comment:       "7B CPU checkpoint-continuation tier target; slow but the minimum local daily brain",
 	},
 }
 
@@ -281,24 +394,52 @@ type RuntimeVariant struct {
 	// Installed reports whether lin may install this variant without an
 	// explicit --allow-unpinned opt-in.
 	Pinned bool
+	// Engine is the engine family this build implements (EngineLlamaCPP for the
+	// stock ggml-org releases; a fork build would name EnginePrismMLLlamaCPP).
+	Engine string
+	// UnsupportedFormats lists GGUF tensor encodings this build cannot load
+	// safely. Stock llama.cpp rejects the PrismML ternary packings as unknown
+	// tensor types; a build old enough to load one without the required
+	// activation rotation would return garbage, so the preflight refuses these
+	// before launch.
+	UnsupportedFormats []string
 	// Comment is the operator-facing note.
 	Comment string
 }
 
+// RejectsFormat reports whether this build is documented as unable to load a
+// quantization format safely.
+func (variant RuntimeVariant) RejectsFormat(format string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(format))
+	if trimmed == "" {
+		return false
+	}
+	for _, unsupported := range variant.UnsupportedFormats {
+		if strings.ToLower(strings.TrimSpace(unsupported)) == trimmed {
+			return true
+		}
+	}
+	return false
+}
+
 var runtimeRegistry = []RuntimeVariant{
 	{
-		Name:      "cpu",
-		AssetName: "llama-" + ReleaseTag + "-bin-win-cpu-x64.zip",
-		Size:      25741203,
-		SHA256:    "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef",
-		Pinned:    true,
-		Comment:   "Windows x64 CPU build measured in docs/LOCAL-RUNTIME.md section 2",
+		Name:               "cpu",
+		AssetName:          "llama-" + ReleaseTag + "-bin-win-cpu-x64.zip",
+		Size:               25741203,
+		SHA256:             "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef",
+		Pinned:             true,
+		Engine:             EngineLlamaCPP,
+		UnsupportedFormats: []string{"PTQ1_0", "PQ2_0"},
+		Comment:            "Windows x64 CPU build measured in docs/LOCAL-RUNTIME.md section 2",
 	},
 	{
-		Name:      "cuda-12.4",
-		AssetName: "llama-" + ReleaseTag + "-bin-win-cuda-12.4-x64.zip",
-		Pinned:    false,
-		Comment:   "CUDA path for the January GPU; install manually or with --allow-unpinned (no checksum is published)",
+		Name:               "cuda-12.4",
+		AssetName:          "llama-" + ReleaseTag + "-bin-win-cuda-12.4-x64.zip",
+		Pinned:             false,
+		Engine:             EngineLlamaCPP,
+		UnsupportedFormats: []string{"PTQ1_0", "PQ2_0"},
+		Comment:            "CUDA path for the January GPU; install manually or with --allow-unpinned (no checksum is published)",
 	},
 }
 

@@ -31,6 +31,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "helper: exiting on request")
 		os.Exit(3)
 	}
+	// The launcher's start preflight probes "llama-server --version"; answer in
+	// the shape the pinned b13171 build uses so the version check passes.
+	for _, argument := range os.Args[1:] {
+		if argument == "--version" {
+			fmt.Fprintln(os.Stderr, "version: 1.1.1-dev (build 13171, commit 88405c1af)")
+			fmt.Fprintln(os.Stderr, "built with the lin test harness")
+			return
+		}
+	}
 	port := 0
 	args := os.Args[1:]
 	for index := 0; index < len(args); index++ {

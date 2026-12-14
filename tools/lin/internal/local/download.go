@@ -39,6 +39,12 @@ type FetchOptions struct {
 	// AllowUnpinned permits an artifact with no expected SHA-256 (the computed
 	// digest is then recorded and printed). Off by default: no silent trust.
 	AllowUnpinned bool
+	// Preflight overrides the fetch-phase host probes (tests).
+	Preflight PreflightOptions
+	// RuntimeVariant and RuntimeTag make the disk preflight count the runtime
+	// archive when the caller also installs the runtime.
+	RuntimeVariant *RuntimeVariant
+	RuntimeTag     string
 	// Progress receives download progress events (nil discards them).
 	Progress func(Progress)
 }
@@ -57,6 +63,8 @@ type FetchResult struct {
 	SHA256   string `json:"sha256,omitempty"`
 	Status   string `json:"status"`
 	Offline  bool   `json:"offline,omitempty"`
+	// Preflight is the fetch-phase check report the download was gated on.
+	Preflight *PreflightReport `json:"preflight,omitempty"`
 }
 
 // FetchModel resolves, downloads with resume, and verifies one GGUF into the
@@ -68,9 +76,6 @@ func FetchModel(ctx context.Context, spec ModelSpec, options FetchOptions) (Fetc
 		return FetchResult{}, journal.Usagef("local: a cache root is required to fetch a model")
 	}
 	if err := spec.Validate(); err != nil {
-		return FetchResult{}, err
-	}
-	if err := options.Cache.EnsureDirectories(); err != nil {
 		return FetchResult{}, err
 	}
 	destination := options.Cache.ModelPath(spec)
@@ -85,6 +90,31 @@ func FetchModel(ctx context.Context, spec ModelSpec, options FetchOptions) (Fetc
 		Size:     spec.Size,
 		SHA256:   spec.SHA256,
 		Offline:  options.Offline,
+	}
+
+	// Preflight before any network or write: size, revision, digest, license,
+	// URL, cache fence, and the free disk the bytes will occupy.
+	report := RunPreflight(ctx, PreflightRequest{
+		Cache:          options.Cache,
+		Phase:          PhaseFetch,
+		Model:          &spec,
+		ModelPath:      destination,
+		RuntimeVariant: options.RuntimeVariant,
+		RuntimeTag:     options.RuntimeTag,
+		Offline:        options.Offline,
+		AllowUnpinned:  options.AllowUnpinned,
+		IncludeRuntime: options.RuntimeVariant != nil,
+		Options:        options.Preflight,
+	})
+	result.Preflight = &report
+	if err := report.Err(); err != nil {
+		return result, err
+	}
+	// A dry run is read-only: no cache directory is created for it.
+	if !options.DryRun {
+		if err := options.Cache.EnsureDirectories(); err != nil {
+			return FetchResult{}, err
+		}
 	}
 
 	present, err := cachedModel(destination, spec.Size, spec.SHA256, options.AllowUnpinned)

@@ -209,6 +209,8 @@ tools/lin/internal/local/
   runtime.go     pinned llama-server install + runtime-record.json
   records.go     PID records (latest.json + one per start), base-URL lookup
   server.go      BuildStartPlan/NewServer/Start/WaitHealthy/Stop, StopRecorded, status
+  preflight.go   fetch/start compatibility checks + `lin local check` report model
+  host_*.go      free-disk and available-memory probes per platform (no CGO)
   process*.go    platform process identity (start time, image, command line) + tree kill
   health.go      /health, /v1/models, explicit one-prompt probe
   telemetry.go   local turn JSONL (tokens, wall, TTFT, tok/s, costUsd 0) + provenance
@@ -417,6 +419,14 @@ valid v4 journal (14 events) plus the telemetry line
 `{"route":"local-llama-cpp","modelSha256":"74a4da8c...","runtimeTag":"b13171","inputTokens":1466,"outputTokens":2,"wallMs":2893,"ttftMs":2874,"decodeTokensPerSecond":105.2,"prefillTokensPerSecond":510.0,"costUsd":0}`,
 and `lin local stop` killed the recorded PID and verified the port free.
 
+M12 (2026-12-14) added the preflight in section 12: the pinned registry now carries the
+compatibility metadata (engine family/minimum build, quantization format, required flags, trained
+context, KV geometry, license + license URL), `lin local fetch` refuses on a failed fetch
+preflight before any network call, `lin local start` refuses on a failed start preflight before
+the model/runtime download, and `lin local check --model <id>` reports every check as data
+(`PASS`/`WARN`/`FAIL` + class) with the shared local exit codes. No journal, wire, or artifact
+identity changed; every existing preset still passes.
+
 Not run in this slice, stated so the claim stays checkable: the CUDA path was not installed (no
 GPU is present) and the CUDA variant is registry data only; no 7B+ model was measured on CPU *in
 this slice* (closed by [M10-7B.md](M10-7B.md), which pins, fetches, and measures Qwen2.5-7B on
@@ -438,6 +448,134 @@ Next step, in order:
    measurements.
 3. Only then decide which model family is the line's first local brain; the runtime block is
    not the decision about which weights deserve the line.
+
+## 12. Preflight and compatibility checks (M12)
+
+openset-llm's useful idea was not its engine but its install discipline: verify the **machine**,
+the **artifact**, and the **engine/model pairing** *before* downloading or loading anything, and
+refuse with a clear reason (research note `D:\Lin_projects\LOCAL-RUNTIME-RESEARCH-2.md` section 1
+items 1-7). M12 implements that discipline in `internal/local/preflight.go` as data, not log lines:
+
+```powershell
+lin local check --model smoke                      # every fetch + start check, read-only
+lin local check --model qwen2.5-7b --json          # machine-readable report
+lin local check --phase fetch --model smoke        # pre-download checks only
+lin local check --model smoke --port 8080 --ctx 16384 -- -fa
+```
+
+Nothing in `check` (or in either integrated phase) opens the network, downloads, installs, writes
+the cache, or starts a child process. The one exception is a start-phase version probe of an
+already-present `llama-server.exe` (`--version`, bounded to 20 s, scrubbed environment); dry runs
+skip it. `fetch` runs the fetch phase inside `FetchModel` before resolving, and `start` runs the
+start phase *before* fetching/installing, then again inside `NewServer` with the real executable
+and artifact present. Both refuse with the same classified error the CLI maps onto the shared
+local exit codes: **1 runtime, 2 usage, 3 verification/data, 4 safety refusal**; warnings do not
+block.
+
+### 12.1 Fetch phase (before resolve/download)
+
+| Check | Outcome |
+|---|---|
+| `model_identity` | the spec validates (repo, file, revision) |
+| `artifact_size` | pinned byte size; a preset without one is FAIL data, a custom spec is WARN |
+| `revision_pinned` | fixed ref PASS; `main`/`master`/`HEAD` with a pinned digest WARN (the digest is the trust anchor); mutable ref with no digest FAIL data |
+| `sha256_pinned` | 64-hex digest PASS; missing is FAIL data (WARN with `--allow-unpinned`); malformed FAIL data |
+| `license_recorded` | preset license + HTTPS license URL PASS; a preset missing them is FAIL data; a custom artifact is WARN |
+| `artifact_url` | the resolve URL is HTTPS `huggingface.co` and downloads stay on the artifact-host allowlist |
+| `cache_fence` | the destination does not overlap a live home (`$DSH_HOME`, `~/.dsh`, `C:\Linhome\home`, `C:\Linhome`) |
+| `disk_space` | free bytes on the destination volume cover the bytes still missing (resume `.part` accounted; the runtime zip added when `--runtime`) plus a fixed 512 MiB margin, with the exact shortfall in bytes and in the detail |
+| `offline_cache` | `--offline` passes only with the artifact already in the cache |
+
+The disk check asks only for the room the engine still needs: an already-cached artifact needs no
+download space, and a corrupt cached file frees exactly the bytes its re-download writes.
+
+### 12.2 Start phase (before launch)
+
+| Check | Outcome |
+|---|---|
+| `loopback_host` | only `127.0.0.1`/`localhost` may bind; anything else is a refusal |
+| `live_port` | port `5363` (live DSH web) and privileged ports are refused |
+| `live_path` | the model/runtime/cache paths do not overlap a live home |
+| `model_artifact` | when present: pinned size must match and (for `check`) the SHA-256 must match; when absent the launch fetches it first, so it is informational |
+| `runtime_artifact` | when `llama-server.exe` is present, `--version` is parsed and its build must equal the selected release tag; an unreadable version is only a WARN, a wrong build is FAIL data |
+| `runtime_record` | the cache's `runtime-record.json` zip digest must equal the pinned variant digest (a wrong engine artifact is refused) |
+| `engine_family` | the model's required engine family must equal the runtime variant's; a ternary model that needs the PrismML fork is refused on stock llama.cpp |
+| `engine_version` | the runtime tag must be at least the model's `MinEngineTag` (e.g. `b11556` for the `Q2_0` activation rotation) |
+| `quantization_format` | the variant's `UnsupportedFormats` (stock llama.cpp: `PTQ1_0`, `PQ2_0`) are refused |
+| `required_flags` | every model-required llama-server flag is covered by the managed argv or the operator's extra args |
+| `ram_floor` | available physical RAM ≥ weights + FP16 KV at the requested `-c` + 1 GiB runtime overhead + 512 MiB margin, with the exact breakdown and shortfall |
+| `port_available` | an explicitly requested port is bindable now; the default is an ephemeral port |
+| `context_window` | `-c` is at least the launcher minimum; above the model's trained window is a WARN (llama.cpp runs but quality degrades) |
+
+### 12.3 Registry compatibility metadata
+
+The pinned registry now records what the preflight needs, without changing any artifact identity:
+
+- `ModelSpec`: `Engine` (`EngineLlamaCPP` or `EnginePrismMLLlamaCPP`), `MinEngineTag`,
+  `RequiredFlags`, `MaxCtx` (trained window), `Layers`/`KVHeads`/`HeadDim` (FP16 KV estimate),
+  `License`, `LicenseURL`, and `FromRegistry` (a preset is held to the metadata checks; an
+  operator `--repo/--file` spec gets warnings instead).
+- `RuntimeVariant`: `Engine` and `UnsupportedFormats` (the stock CPU/CUDA builds list the ternary
+  packings they cannot load safely).
+
+The existing Qwen2.5 0.5B/1.5B/7B presets carry the real values (Apache-2.0, 32K trained window,
+their KV geometry). A future ternary entry (e.g. `Ternary-Bonsai-2-27B-PTQ1_0`,
+`Engine: EnginePrismMLLlamaCPP`, `MinEngineTag: prism-b12368-cefef7c`, `Quant: PTQ1_0`) would be
+refused on the pinned stock `b13171` CPU build with exit 3 instead of loading a file the engine
+cannot interpret.
+
+`lin local check --json` prints the report verbatim:
+
+```json
+{
+  "cacheRoot": "<cache>",
+  "phase": "all",
+  "result": "OK",
+  "summary": "OK (1 warning(s))",
+  "exitCode": 0,
+  "preflight": {
+    "phase": "all",
+    "model": "smoke",
+    "checks": [
+      {"name": "disk_space", "phase": "fetch", "status": "PASS",
+       "detail": "free disk on ... is 77.0 GiB; the fetch needs 980.6 MiB ...",
+       "requiredBytes": 1028186112, "availableBytes": 82698457088}
+    ]
+  }
+}
+```
+
+### 12.4 Host probes
+
+Free disk and available physical memory are real probes, never estimates: Windows uses
+`GlobalMemoryStatusEx` and `GetDiskFreeSpaceExW` through the standard library `syscall` package
+(no CGO, no extra dependency); Linux reads `/proc/meminfo` `MemAvailable` and `statfs`. A platform
+without a probe returns a WARN for that check rather than refusing a start it cannot measure. The
+preflight resolves the nearest existing ancestor before asking for free disk, so it works before
+the cache tree exists. Unit tests inject every probe, so no test needs a specific amount of disk,
+memory, port, or a real model.
+
+### 12.5 What is not covered (stated honestly)
+
+- **CUDA driver check.** The `cuda-12.4` variant is registry data only; this host has no NVIDIA
+  GPU, so no driver/runtime compatibility check exists yet.
+- **GPU VRAM detection and a VRAM floor.** `ram_floor` reasons about host physical memory, not
+  VRAM; a future GPU launch pins `-ngl 99` and still plans context from system RAM (the research
+  note's known way to OOM a 12 GB card). Pinning `-c` explicitly is the current mitigation.
+- **Hugging Face API reachability.** Preflight is offline by design: DNS, TLS, proxy/captive-portal
+  and rate-limit failures still surface during `fetch`, not before it.
+- **An actual load + smoke turn.** A registry entry is a selection policy, not a capability probe;
+  GGUF metadata can still surprise the engine. The real proof remains `lin local start` +
+  `lin local test --prompt`.
+- **Chat-template capability.** The model's template constraints (single system message,
+  `reasoning_effort` enum, JSON-object tool arguments) are model metadata and are not probed.
+- **Quant kernels beyond the format tag.** The tag says what the weights are, not which CPU
+  instruction set the kernels need; AVX-512-only fast paths cannot be detected from the registry.
+- **A port race and OS file locks.** `port_available` binds and releases a probe socket; another
+  process can still take the port before `llama-server` starts, and antivirus/file-lock failures on
+  the model file are only seen at launch.
+
+---
 
 ## Sources
 

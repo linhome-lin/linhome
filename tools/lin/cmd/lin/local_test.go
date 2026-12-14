@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -160,6 +162,177 @@ func TestLocalFetchDryRunCLI(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "qwen2.5-1.5b-instruct-q4_k_m.gguf") || !strings.Contains(stdout, "DRY-RUN") {
 		t.Fatalf("dry-run result = %s", stdout)
+	}
+}
+
+// localPreflightJSON is the shape `lin local check --json` prints.
+type localPreflightJSON struct {
+	CacheRoot string `json:"cacheRoot"`
+	Phase     string `json:"phase"`
+	Result    string `json:"result"`
+	Summary   string `json:"summary"`
+	ExitCode  int    `json:"exitCode"`
+	Error     string `json:"error"`
+	Preflight struct {
+		Phase  string `json:"phase"`
+		Checks []struct {
+			Name   string `json:"name"`
+			Phase  string `json:"phase"`
+			Status string `json:"status"`
+			Class  string `json:"class"`
+			Detail string `json:"detail"`
+		} `json:"checks"`
+	} `json:"preflight"`
+}
+
+// TestLocalCheckCLI pins the read-only preflight command: an empty cache passes,
+// both phases are reported, and nothing is created.
+func TestLocalCheckCLI(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "check", "--json")
+	if code != exitOK {
+		t.Fatalf("local check: code=%d stderr=%q", code, stderr)
+	}
+	var output localPreflightJSON
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("local check JSON: %v\n%s", err, stdout)
+	}
+	if output.Result != "OK" || output.ExitCode != 0 || output.Phase != "all" {
+		t.Fatalf("check output = %+v", output)
+	}
+	if len(output.Preflight.Checks) < 8 {
+		t.Fatalf("preflight checks = %d, want the fetch and start checks", len(output.Preflight.Checks))
+	}
+	names := map[string]string{}
+	phases := map[string]bool{}
+	for _, check := range output.Preflight.Checks {
+		names[check.Name] = check.Status
+		phases[check.Phase] = true
+	}
+	for _, name := range []string{"disk_space", "sha256_pinned", "license_recorded", "live_port", "ram_floor", "engine_family", "loopback_host"} {
+		if _, present := names[name]; !present {
+			t.Errorf("preflight report is missing the %q check: %v", name, names)
+		}
+	}
+	if !phases["fetch"] || !phases["start"] {
+		t.Errorf("check --json must report both phases: %v", phases)
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("local check created the cache root; it must be read-only")
+	}
+
+	// The human form prints the check table and a summary.
+	code, human, _ := localCLI(t, cacheRoot, "local", "check")
+	if code != exitOK || !strings.Contains(human, "preflight") || !strings.Contains(human, "RESULT:") {
+		t.Fatalf("human check: code=%d output=%q", code, human)
+	}
+}
+
+// TestLocalCheckCLIRefusals pins the exit codes: live port 4, occupied port 1,
+// bad flags/phase 2.
+func TestLocalCheckCLIRefusals(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, _ := localCLI(t, cacheRoot, "local", "check", "--json", "--port", "5363")
+	if code != exitRefusal {
+		t.Fatalf("live port check: code=%d, want %d\n%s", code, exitRefusal, stdout)
+	}
+	var output localPreflightJSON
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("live port JSON: %v\n%s", err, stdout)
+	}
+	if output.Result != "FAILED" || output.ExitCode != exitRefusal || !strings.Contains(output.Error, "live DSH web port") {
+		t.Fatalf("live port output = %+v", output)
+	}
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind listener: %v", err)
+	}
+	defer listener.Close()
+	occupied := listener.Addr().(*net.TCPAddr).Port
+	code, stdout, _ = localCLI(t, cacheRoot, "local", "check", "--json", "--port", strconv.Itoa(occupied))
+	if code != exitRuntime {
+		t.Fatalf("occupied port check: code=%d, want %d\n%s", code, exitRuntime, stdout)
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("occupied port JSON: %v\n%s", err, stdout)
+	}
+	if output.Result != "FAILED" || !strings.Contains(output.Error, "port_available") {
+		t.Fatalf("occupied port output = %+v", output)
+	}
+
+	for _, arguments := range [][]string{
+		{"local", "check", "--phase", "bogus"},
+		{"local", "check", "--model", "nope"},
+	} {
+		code, _, stderr := localCLI(t, cacheRoot, arguments...)
+		if code != exitUsage {
+			t.Fatalf("%v: code=%d, want %d (stderr %q)", arguments, code, exitUsage, stderr)
+		}
+	}
+}
+
+// TestLocalFetchDryRunIncludesPreflight pins the fetch integration: the dry run
+// carries the fetch-phase report and still writes nothing.
+func TestLocalFetchDryRunIncludesPreflight(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "fetch", "--dry-run", "--json", "--model", "smoke")
+	if code != exitOK {
+		t.Fatalf("local fetch --dry-run: code=%d stderr=%q", code, stderr)
+	}
+	var output struct {
+		Model struct {
+			Status    string `json:"status"`
+			Preflight struct {
+				Phase  string `json:"phase"`
+				Checks []struct {
+					Name   string `json:"name"`
+					Status string `json:"status"`
+				} `json:"checks"`
+			} `json:"preflight"`
+		} `json:"model"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("fetch dry-run JSON: %v\n%s", err, stdout)
+	}
+	if output.Model.Status != "DRY-RUN" || output.Model.Preflight.Phase != "fetch" {
+		t.Fatalf("fetch dry-run output = %+v", output)
+	}
+	if len(output.Model.Preflight.Checks) < 5 {
+		t.Fatalf("fetch dry-run preflight checks = %+v", output.Model.Preflight.Checks)
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("a fetch dry run wrote the cache root")
+	}
+}
+
+// TestLocalStartDryRunIncludesPreflight pins the start integration: the dry run
+// carries the start-phase report and still starts nothing.
+func TestLocalStartDryRunIncludesPreflight(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "start", "--dry-run", "--json")
+	if code != exitOK {
+		t.Fatalf("local start --dry-run: code=%d stderr=%q", code, stderr)
+	}
+	var output struct {
+		DryRun struct {
+			Preflight struct {
+				Phase  string `json:"phase"`
+				Checks []struct {
+					Name   string `json:"name"`
+					Status string `json:"status"`
+				} `json:"checks"`
+			} `json:"preflight"`
+		} `json:"dryRun"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("start dry-run JSON: %v\n%s", err, stdout)
+	}
+	if output.DryRun.Preflight.Phase != "start" || len(output.DryRun.Preflight.Checks) < 6 {
+		t.Fatalf("start dry-run preflight = %+v", output.DryRun.Preflight)
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("a start dry run wrote the cache root")
 	}
 }
 
