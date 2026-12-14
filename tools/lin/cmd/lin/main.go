@@ -24,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15 distributed line)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -37,6 +37,7 @@ usage:
   lin compact --session-id <id> [options]
   lin local <list|check|fetch|start|stop|status|test> [options]
   lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
+  lin node <init|status|sync|claim|checkpoint|release> [options]
   lin version
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,
@@ -136,6 +137,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runLocal(args[1:], stdout, stderr)
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr)
+	case "node":
+		return runNode(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "lin: unknown command %q\n\n%s", args[0], rootUsage)
 		return exitUsage
@@ -203,6 +206,7 @@ type flagSpec struct {
 
 type parsedFlags struct {
 	values     map[string]string
+	multi      map[string][]string
 	bools      map[string]bool
 	positional []string
 }
@@ -212,6 +216,7 @@ type parsedFlags struct {
 func parseFlags(args []string, spec map[string]flagSpec) (*parsedFlags, error) {
 	parsed := &parsedFlags{
 		values: make(map[string]string),
+		multi:  make(map[string][]string),
 		bools:  make(map[string]bool),
 	}
 	for index := 0; index < len(args); index++ {
@@ -242,12 +247,14 @@ func parseFlags(args []string, spec map[string]flagSpec) (*parsedFlags, error) {
 			}
 			if hasInlineValue {
 				parsed.values[name] = inlineValue
+				parsed.multi[name] = append(parsed.multi[name], inlineValue)
 				continue
 			}
 			if index+1 >= len(args) || (len(args[index+1]) > 1 && args[index+1][0] == '-') {
 				return nil, usagef("option %q requires a value", token)
 			}
 			parsed.values[name] = args[index+1]
+			parsed.multi[name] = append(parsed.multi[name], args[index+1])
 			index++
 			continue
 		}

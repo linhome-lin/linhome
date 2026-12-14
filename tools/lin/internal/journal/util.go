@@ -37,7 +37,12 @@ import (
 // 0.11.0 (M13) added the read-only migration-readiness doctor (`lin doctor`):
 // journal verification/inventory, memory/tool/schedule/subagent/config/credential
 // inspection and readiness gates; no journal change (see docs/MIGRATION-PLAN.md).
-const Version = "0.11.0"
+// 0.12.0 (M15) added the distributed-line prototype (`lin node`): Ed25519 node
+// identities, signed append-only per-author event logs, a single-active-writer
+// lease with epochs and failover, signed checkpoints over v4 journals, and
+// deterministic fork/fault detection; no v4 journal change (see
+// docs/DISTRIBUTED-LINE.md).
+const Version = "0.12.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

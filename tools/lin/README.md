@@ -1,11 +1,12 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
-the local window, the M12 local-runtime preflight/compatibility checks and the M13
-migration-readiness doctor on branch `lin/m13-migration` (tool version `0.11.0`):
+the local window, the M12 local-runtime preflight/compatibility checks, the M13
+migration-readiness doctor and the M15 distributed-line prototype on branch
+`lin/m15-distributed` (from `lin/m13-migration`; tool version `0.12.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -108,6 +109,20 @@ migration-readiness doctor on branch `lin/m13-migration` (tool version `0.11.0`)
   creates, modifies or deletes a file under `--home` and takes no write lease. The plan, gap
   matrix, stages M0–M4 (with acceptance and rollback) and what must not be migrated yet live in
   [docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md).
+- **M15 — distributed line (`lin node`).** The smallest safe step toward one line carried by
+  independent bearers: Ed25519 node keys and self-certifying node IDs, a genesis event that
+  defines the line (nodes, initial active node, lease policy, commitments), signed append-only
+  per-author event logs with prefix-merge, a single-active-writer lease with epochs, TTL
+  failover and voluntary release, signed checkpoints over the v4 session journals, and
+  deterministic fork/fault detection and naming. `lin node` (`init`, `status`, `sync`, `claim`,
+  `checkpoint`, `release`) works over a file transport (a shared directory); a fresh
+  transport can be seeded
+  from any node's local logs. The model, threat model, governance constraints, Trinity/
+  Bitcoin/nonlocality discussion and staged roadmap are in
+  [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md). This is a prototype: file
+  transport only, no content replication, no threshold/quorum, no revocation or fork
+  resolution, no key recovery, no interpreter provenance. M15 tests are offline and temp-dir
+  only.
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -133,6 +148,9 @@ live-sessions refusal rules. The workshop home is an ordinary directory you own,
 `D:\lin-workshop\home` or `<checkout>\tools\lin\.lin-home`. `lin doctor` reads a home
 (including the live home, for inventory) without writing it: journals are decoded in memory and
 the memory store is opened from a temporary copy created outside the home and every live fence.
+`lin node` refuses a node directory or shared transport that overlaps a live DSH home or live
+sessions path, refuses overlapping node/shared directories (the private key must never enter
+the transport), and reads a checkpoint `--home` without writing it.
 
 ## Build
 
@@ -988,6 +1006,89 @@ pid's liveness, or make a home safe. See
 [docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md) for the inventory, gap matrix, M0–M4
 stages, acceptance/rollback and the list of what must not be migrated yet.
 
+## M15: distributed line (`lin node`)
+
+`lin node` is the M15 prototype of one line carried by independent bearers. The full design
+(identity model, Trinity/Bitcoin/nonlocality discussion, protocol sketch, threat model,
+governance, staged roadmap) is [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md).
+It is **not** a production distributed system: file transport only, no content replication,
+no quorum/revocation/rotation, no fork resolution, no key recovery. Dima's live server remains
+the only bearer.
+
+```powershell
+# 1. two nodes, one shared directory (the file transport); bravo joins first so its public
+#    descriptor can be authorized by alpha
+lin node init --dir <root>\node-bravo --name bravo --shared <root>\shared
+lin node init --dir <root>\node-alpha --name alpha --shared <root>\shared --line Linhome `
+              --authorize <bravo-node-id> --ttl 2s --commitment "copies are not one continuous experiencer"
+lin node sync --dir <root>\node-bravo
+
+# 2. lease epoch 1, then seal a v4 journal home (read-only on the home)
+lin node claim --dir <root>\node-alpha --ttl 1200ms
+lin node checkpoint --dir <root>\node-alpha --home <root>\home-alpha --note "alpha seal"
+lin node sync --dir <root>\node-bravo
+lin node status --dir <root>\node-bravo
+
+# 3. failover: while alpha's lease is active, bravo's claim is refused (exit 4);
+#    after the TTL, bravo claims epoch 2 and seals the next checkpoint
+lin node claim --dir <root>\node-bravo --ttl 5s
+#    ... wait past alpha's TTL, then:
+lin node claim --dir <root>\node-bravo --ttl 5s
+lin node checkpoint --dir <root>\node-bravo --home <root>\home-bravo
+lin node sync --dir <root>\node-alpha
+lin node status --dir <root>\node-alpha
+
+# 4. voluntary handover without waiting for the TTL
+lin node release --dir <root>\node-alpha --reason "planned handover"
+lin node claim --dir <root>\node-bravo --ttl 5s
+
+# 5. heal a partition: run sync with the other transport; a fork is reported (exit 3),
+#    both branches are preserved, and writes are refused until resolved
+lin node sync --dir <root>\node-alpha --shared <root>\shared-bravo
+lin node status --dir <root>\node-alpha
+```
+
+Command contract:
+
+| Command | Effect |
+|---|---|
+| `init` | Creates `node.key` (Ed25519 seed, 0600), `node.json` and the public descriptor. With `--line` it signs genesis (authorizing `--authorize` targets, `--initial-active`, lease `--ttl`, `--commitment`s); without `--line` it is a joiner. |
+| `status` | Read-only local view: line/genesis/policy/commitments, authorized, lease, checkpoint heads, forks, faults. Does not sync or write. Exit 0 healthy/uninitialized, 3 forked/faulted, 4 unauthorized. |
+| `sync` | Pull `logs/*.ndjson`, verify signatures/chains/snapshots, merge per-author append-only logs, write replicas, publish own log + descriptor, and mirror verified peer logs when the transport copy is missing or behind. `--shared` overrides and is remembered. Exit 3 on fork/fault or corrupt/missing data; 4 unauthorized. |
+| `claim` | Pull+verify, then claim the next epoch when the lease is absent (epoch 1: initial_active, or any authorized node after grace), expired or released; refuses while another node's lease is active. `ALREADY ACTIVE` appends nothing. |
+| `checkpoint` | Decode every `session.v4.jsonl.zstd` under `<home>/sessions`, seal the snapshot under the active lease, chain it to the current head. Refuses if not active writer, lease expired, torn/corrupt journal, or line forked/faulted. |
+| `release` | Holder voluntarily releases its lease so a successor can claim immediately. |
+
+Files: the node directory holds `node.json`, `node.key` (never shared), `own.ndjson` (this
+author's append-only events), `replica/<author>.ndjson`, and `conflicts/` evidence. The shared
+transport holds `nodes/<id>.json` (public descriptors) and `logs/<id>.ndjson` (signed events
+only; no key, no journal content). A fresh empty transport can be seeded or repaired with
+`lin node sync --dir <node> --shared <fresh>`: the node publishes its own log and mirrors
+verified peer logs it holds.
+
+Event and lease rules in brief: `genesis` and `lease/claim`, `lease/release`, `checkpoint`
+events are signed with Ed25519 over domain-separated canonical bytes and hash-chained per
+author (`id`, `seq`, `prev`). The lease is a TTL claim with `epoch`, `prev_lease`, `ttl_ms`,
+`expires_at`; takeover requires expiry or a signed release; checkpoints must be written by the
+lease holder inside the lease term and name the previous checkpoint. Two valid claims at one
+epoch are a **lease fork**; two valid checkpoints with the same parent are a
+**checkpoint-lineage fork**; both get deterministic `fork-…` IDs and both branches stay. A
+non-holder/late checkpoint is a `fenced-writer` fault (excluded from lineage); claims/checkpoints
+with unknown evidence are unresolved faults; tampered/forged events and snapshots are rejected;
+shared own-log events the node did not author are refused; peer rollback keeps the local
+replica; author equivocation is refused and saved under `conflicts/`. Any fork or fault blocks
+`claim`/`checkpoint`/`release` while `sync` keeps replicating evidence. There is no automatic
+winner; `preferred` (highest epoch, then latest timestamp) is a hint only.
+
+What M15 proves (tests in `internal/node` and `cmd/lin` `TestNodeCLI*`, all offline/temp):
+Ed25519 node identity + genesis line identity; two-node signed replication over a file
+transport; TTL failover (including exact expiry boundaries with an injected clock); voluntary
+release; in-term checkpoint chaining; deterministic fork detection/naming for split-brain
+writes and split-brain claims; fenced writers; tampered/rollback resilience; journal home
+read-only sealing; live-home/overlap fences; seeding a fresh transport. See
+[docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md) §4 for the evidence and the full
+not-implemented list.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1014,13 +1115,20 @@ the registry compatibility metadata) was delivered in M12 (see
 larger than the local window was delivered in M11 (see
 [docs/M11-STAGED-COMPACTION.md](../../docs/M11-STAGED-COMPACTION.md)); and the read-only
 migration-readiness doctor was delivered in M13 (see
-[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)). Still open: interactive approvals (and
-a permission-policy switcher), mouse support, images/attachments and Markdown rendering,
-`/fork` branching, background jobs/schedules/subagents, the Lead-session tool surface
-(`vs_*`, `apply_patch`, free shell / external workspaces), account-route auth, and the live
-shared-home soak (a browser opening the session in the real web UI against a shared home) —
-the journal, presets, projections, write path and lease are proven at module level, and M13
-names the exact remaining blockers per migration stage.
+[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)); and the M15 distributed-line
+prototype (`lin node`: signed node identities, file-transport replication, active-writer lease
+with TTL failover/release, signed checkpoints over v4 journals, deterministic fork/fault
+detection) was delivered on branch `lin/m15-distributed` — its design, threat model, roadmap
+and honest limits are in [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md). Still
+open: interactive approvals (and a permission-policy switcher), mouse support,
+images/attachments and Markdown rendering, `/fork` branching, background
+jobs/schedules/subagents, the Lead-session tool surface (`vs_*`, `apply_patch`, free shell /
+external workspaces), account-route auth, the live shared-home soak (a browser opening the
+session in the real web UI against a shared home), and everything M15 left for later: real
+network/gossip transports, encrypted journal/memory content replication, threshold/quorum
+certificates, membership revocation/rotation, key recovery, fork resolution, interpreter
+provenance and local-model bearers — the journal, presets, projections, write path and lease
+are proven at module level, and M13 names the exact remaining blockers per migration stage.
 
 ---
 
