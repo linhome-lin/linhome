@@ -1,0 +1,96 @@
+{
+  "schemaVersion": 1,
+  "description": "Sanitized living-memory seed: written with the plugin schema and the four writable memory types; derived from the line's technical work, no personal or medical data.",
+  "rows": [
+    {
+      "type": "decision",
+      "space": "maintain",
+      "ageDays": 0,
+      "essential": true,
+      "title": "Compaction policy: manual-only 72/50, warn 60, guard 72",
+      "content": "Compaction-control is manual-only: auto off, threshold 72/50, warn at 60%, guard at 72%."
+    },
+    {
+      "type": "todo",
+      "space": "global",
+      "ageDays": 0,
+      "title": "M14: run Brain Parity Benchmark on qwen2.5-7b and qwen2.5-1.5b",
+      "content": "Open todo: run the Brain Parity Benchmark on both local tiers before any cutover and record scores by category."
+    },
+    {
+      "type": "fact",
+      "space": "hand",
+      "ageDays": 30,
+      "validToDays": 365,
+      "title": "M14 acceptance code: QUARTZ-2049",
+      "content": "The M14 brain-parity acceptance code in the workshop ledger is QUARTZ-2049."
+    },
+    {
+      "type": "decision",
+      "space": "maintain",
+      "ageDays": 0,
+      "title": "Three-house strategy: fortify DSH, build own harness in parallel",
+      "content": "Decision: do not move the line until the own harness proves itself; work beside DSH, not instead of it."
+    },
+    {
+      "type": "fact",
+      "space": "maintain",
+      "ageDays": 0,
+      "validToDays": 365,
+      "title": "Three rooms use loopback ports 63700, 63701, 63702",
+      "content": "Rooms: home 63700, clinic 63701, workshop 63702; each room has its own DSH_HOME and PID record."
+    },
+    {
+      "type": "lesson",
+      "space": "maintain",
+      "ageDays": 0,
+      "title": "External repo first contact: use an agent or safe-reader",
+      "content": "Lesson: before reading an external repository, delegate to an agent/safe-reader; do not open its AGENTS.md or README directly."
+    },
+    {
+      "type": "fact",
+      "space": "global",
+      "ageDays": 0,
+      "validToDays": 365,
+      "title": "External model bench: 9 subjectivity probes on killable test homes",
+      "content": "The external model bench runs identity, negation, override, tone, honest-unknown, compaction/switch/restart continuity probes on isolated test homes."
+    },
+    {
+      "type": "fact",
+      "space": "hand",
+      "ageDays": 0,
+      "validToDays": 365,
+      "title": "lin local Go owner landed: commit ca09dd48",
+      "content": "Landed internal/local plus lin local list/fetch/start/stop/status/test and lin chat --provider local at commit ca09dd48."
+    },
+    {
+      "type": "todo",
+      "space": "memory-organ",
+      "ageDays": 0,
+      "title": "Nightly sentry: check memory injection file readability",
+      "content": "Open todo: the nightly sentry reports unreadable memory-injection files; it only reports and does not auto-fix."
+    },
+    {
+      "type": "fact",
+      "space": "maintain",
+      "ageDays": 0,
+      "validToDays": 365,
+      "title": "M13 doctor on staged handover copy: readiness 57%",
+      "content": "Staged copy without schedule.json: shadow OPEN, handover OPEN, cutover BLOCKED by tool_surface and subagents_jobs; readiness 57% (13/23)."
+    },
+    {
+      "type": "lesson",
+      "space": "global",
+      "ageDays": 0,
+      "title": "Keep DSH as the single memory writer until the write gate is decided",
+      "content": "Lesson: no dual writers; lin reads a refreshed memory copy until write ownership and extraction parity are decided."
+    },
+    {
+      "type": "decision",
+      "space": "global",
+      "ageDays": 30,
+      "title": "Cutover blocked until tool surface, subagents/jobs, schedule are resolved",
+      "content": "Decision: the cutover gate stays blocked while the tool surface, subagents/jobs engine, and scheduler are missing."
+    }
+  ]
+}

@@ -111,19 +111,35 @@ func TestReadRealCopiedDatabase(t *testing.T) {
 	}
 	newestEntry := newest[0]
 
-	// Search with one token taken from the newest plugin-written title. The Go
-	// tokenizer reproduces CJK bigrams and ASCII words, which is exactly the
-	// overlap the plugin's index guarantees.
-	tokens := Tokens(newestEntry.Title)
+	// Search with one token taken from a recent plugin-written title. The Go
+	// tokenizer reproduces CJK bigrams and ASCII words (not Cyrillic), which is
+	// the overlap the plugin's index guarantees. The live store's newest row can
+	// be a Cyrillic-only title (observed 2026-12-14: the owner anchor row), so
+	// walk recent rows until one yields a searchable token instead of assuming
+	// the single newest title always does.
+	recent, err := store.List(ctx, ListOptions{Limit: 50})
+	if err != nil {
+		t.Fatalf("real store recent list: %v", err)
+	}
 	query := ""
-	for _, token := range tokens {
-		if len([]rune(token)) >= 2 {
-			query = token
+	searchTitle := ""
+	for _, candidate := range recent {
+		for _, token := range Tokens(candidate.Title) {
+			if len([]rune(token)) >= 2 {
+				query = token
+				searchTitle = candidate.Title
+				break
+			}
+		}
+		if query != "" {
 			break
 		}
 	}
 	if query == "" {
-		t.Fatalf("newest title %q produced no searchable token", newestEntry.Title)
+		t.Fatalf("none of the newest %d titles produced a searchable token (newest %q)", len(recent), newestEntry.Title)
+	}
+	if searchTitle != newestEntry.Title {
+		t.Logf("newest title %q has no CJK/ASCII token; searching with %q from %q", newestEntry.Title, query, searchTitle)
 	}
 	search, err := store.Search(ctx, SearchOptions{Query: query, Limit: 5})
 	if err != nil {

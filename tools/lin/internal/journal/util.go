@@ -37,7 +37,12 @@ import (
 // 0.11.0 (M13) added the read-only migration-readiness doctor (`lin doctor`):
 // journal verification/inventory, memory/tool/schedule/subagent/config/credential
 // inspection and readiness gates; no journal change (see docs/MIGRATION-PLAN.md).
-const Version = "0.11.0"
+// 0.12.0 (M14) added the Brain Parity Benchmark (`lin bench`): a sanitized
+// 30-task suite run end-to-end through `lin chat` against a mock, local, or
+// explicit future remote route, with deterministic checks, per-category
+// scoring, a parity gate, and JSON + Markdown reports; no journal change (see
+// docs/M14-BENCH.md).
+const Version = "0.12.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

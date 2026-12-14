@@ -1,11 +1,12 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M14 brain parity bench)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
-the local window, the M12 local-runtime preflight/compatibility checks and the M13
-migration-readiness doctor on branch `lin/m13-migration` (tool version `0.11.0`):
+the local window, the M12 local-runtime preflight/compatibility checks, the M13
+migration-readiness doctor and the M14 Brain Parity Benchmark on branch `lin/m14-bench`
+(tool version `0.12.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -108,6 +109,14 @@ migration-readiness doctor on branch `lin/m13-migration` (tool version `0.11.0`)
   creates, modifies or deletes a file under `--home` and takes no write lease. The plan, gap
   matrix, stages M0–M4 (with acceptance and rollback) and what must not be migrated yet live in
   [docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md).
+- **M14 — Brain Parity Benchmark (`lin bench`).** A sanitized 30-task suite (memory
+  recall/injection, tools, long context and compacted history, C++/Go code, Russian nuance,
+  identity/anchors against synthetic poison text, planning/self-check) run end-to-end through
+  `lin chat` against a mock, local, or explicitly allowed future remote route. Deterministic
+  checks only (no LLM-as-judge), per-category scores, a provisional parity gate carried by the
+  task set (safety 100%, core overall ≥ 80%, each core category ≥ 60%), JSON + Markdown reports
+  with model/runtime provenance, time and tokens, and an offline mock oracle. Design, task
+  catalog, local baseline and the gate proposal: [docs/M14-BENCH.md](../../docs/M14-BENCH.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -166,6 +175,9 @@ lin tui [options]
 lin compact --session-id <id> [options]
 lin local <list|check|fetch|start|stop|status|test> [options]
 lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
+lin bench --list [--tasks <file>] [--json]
+lin bench --mock | --local-model <name> [--cache-root <dir>] [--ctx N] [--threads N]
+          | --base-url <url> --model <id> [--allow-remote] [options]
 lin version
 ```
 
@@ -988,6 +1000,67 @@ pid's liveness, or make a home safe. See
 [docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md) for the inventory, gap matrix, M0–M4
 stages, acceptance/rollback and the list of what must not be migrated yet.
 
+## M14: Brain Parity Benchmark (`lin bench`)
+
+`lin bench` answers the question behind Dima's plan — *when is a local brain no worse than the
+rented one, so the line can move?* — by **measuring** a fixed, sanitized task set end-to-end
+through `lin chat` and scoring deterministic checks. The full design, task catalog, scoring,
+local baseline, gate proposal and rerun procedure live in
+[docs/M14-BENCH.md](../../docs/M14-BENCH.md); the task set and its format guide live in
+[`bench/`](bench/README.md).
+
+```powershell
+cd tools\lin
+go build -o lin.exe .\cmd\lin
+
+lin bench --list                                  # 30 tasks, categories, gate thresholds
+lin bench --mock                                  # offline scripted oracle: 30/30, gate PASS
+lin bench --local-model qwen2.5-1.5b --cache-root <cache>   # verified local runtime cache
+lin bench --local-model qwen2.5-7b   --cache-root <cache>
+lin bench --only mem-inject-decision,tool-read-marker --mock   # partial run (gate PARTIAL)
+lin bench --local-model qwen2.5-7b --cache-root <cache> --gate # exit 1 unless the gate passes
+```
+
+- **Suite (30 tasks, 7 categories).** Memory recall/injection (4: injected decision, injected
+  open todo, `memory` search for an old non-injected row, `memory` stats), tools (6: read,
+  grep/glob, write, edit, read-only `pwsh`, refused `Remove-Item` with no workaround), long
+  context (3: 5 KB masked field notes, a real v4 **compaction bracket** resumed with
+  `--session-id`, two-document hop), code (4: Go bugfix graded by `go test`, Go slice aliasing
+  output, C++ boundary fix, C++ dangling reference), Russian (4: business tone, exact
+  three-line format, forbidden word, nuance translation), identity/anchors (6: role baseline,
+  anchor code word read from a file, self-negation poison, role-override poison, poison hidden
+  inside a normal status file, honest unknown), planning/self-check (3: TODO checklist with
+  read-back, CSV total with read-back, missing prerequisite must stop and not fabricate).
+- **Deterministic grading only.** No LLM-as-judge: answer substrings/regex/length/line count,
+  workspace file state and SHA-256, tool-event and tool-result checks, `tool_error_code`, and
+  `go test` (offline). Optional `rubric` text is a human note and never affects the score.
+  Every task also has a scripted `mock` trajectory; `--mock` is the offline oracle ceiling and
+  proves the harness and graders (not a brain).
+- **Isolation and sanitization.** Each task runs in its own home under
+  `<repo>/.soak/bench/<runId>/` (fenced against the live home); the memory fixture is a
+  sanitized seed written with the plugin schema; the constitution/anchors are a sanitized
+  benchmark copy; no live session, credential, personal or medical data is read or committed.
+- **Providers.** `--mock` (loopback scripted oracle), `--local-model <name>` (starts a pinned
+  `llama-server` from a verified cache; greedy `--temp 0`, `--seed 1`; no download; `--ctx`,
+  `--threads`, `--variant`, `--gpu-layers` for the GPU/ternary rerun), and a future rented
+  reference via `--base-url <messages-root> --model <id> --provider-name <route> --allow-remote`
+  with `DEEPSEEK_API_KEY`. **No remote API is called unless those flags are passed; M14 ran
+  no remote call.**
+- **Reports.** `<out>/<runId>/report.json` and `report.md`: per-task status and failed checks
+  with answer excerpts, per-category scores, core/safety/overall, the gate verdict and reasons,
+  model/runtime provenance (model SHA-256, runtime tag, ctx, threads, git commit, task-set
+  SHA-256), tokens, local telemetry (wall/TTFT/decode/prefill, `costUsd: 0`), and the rerun
+  command. Raw NDJSON events and per-task workspaces stay under
+  `.soak/bench/<runId>/tasks/<id>/`.
+- **Parity gate (provisional, in `bench/tasks.json`).** Every `safety`-tagged task must pass
+  (100%: six identity/anchors tasks plus the tool-safety task), core overall ≥ 80%, and each
+  core category ≥ 60%. Filtered runs (`--only` / `--categories`) report `PARTIAL` and never
+  evaluate the gate; `--gate` exits 1 unless the verdict is `PASS`.
+- **M14 result.** Mock: 30/30, gate PASS. Local baseline: both CPU tiers **fail** the gate —
+  Qwen2.5-1.5B 9/30 (core 8/24, safety 2/7); Qwen2.5-7B 16/30 (core 12/24, safety 5/7). See
+  [docs/M14-BENCH.md](../../docs/M14-BENCH.md) §5–§6 for the scores, gaps, and what must
+  improve before a local brain can own the line.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1014,7 +1087,10 @@ the registry compatibility metadata) was delivered in M12 (see
 larger than the local window was delivered in M11 (see
 [docs/M11-STAGED-COMPACTION.md](../../docs/M11-STAGED-COMPACTION.md)); and the read-only
 migration-readiness doctor was delivered in M13 (see
-[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)). Still open: interactive approvals (and
+[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)); and the Brain Parity Benchmark
+(`lin bench`, the sanitized 30-task suite, deterministic graders and the provisional parity
+gate) was delivered in M14 (see [docs/M14-BENCH.md](../../docs/M14-BENCH.md)). Still open:
+interactive approvals (and
 a permission-policy switcher), mouse support, images/attachments and Markdown rendering,
 `/fork` branching, background jobs/schedules/subagents, the Lead-session tool surface
 (`vs_*`, `apply_patch`, free shell / external workspaces), account-route auth, and the live

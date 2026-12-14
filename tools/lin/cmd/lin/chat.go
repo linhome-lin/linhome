@@ -148,6 +148,16 @@ exit codes: 0 ok; 1 runtime or model/turn failure; 2 usage/configuration;
 `
 
 func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runChatContext(context.Background(), args, stdin, stdout, stderr)
+}
+
+// runChatContext is runChat with a caller-owned parent context. The bench
+// harness uses it to bound one task's turn without spawning a second process;
+// the CLI passes context.Background(), so signal handling is unchanged.
+func runChatContext(parent context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if wantsHelp(args) {
 		fmt.Fprint(stdout, chatUsage)
 		return exitOK
@@ -180,7 +190,7 @@ func runChat(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		config.ErrOut = stderr
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt)
 	defer stop()
 	runner, err := chat.New(config)
 	if err != nil {

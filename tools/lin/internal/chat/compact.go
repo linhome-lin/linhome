@@ -855,6 +855,14 @@ func frameSummary(summary []messageContentBlock) []messageContentBlock {
 	return framed
 }
 
+// FrameCheckpointText renders one summary as the model-visible text of a
+// durable compaction checkpoint, in the same preamble/summary/continuation
+// framing the compactor writes. The M14 bench uses it to build a synthetic
+// compacted-history fixture without duplicating the framing strings.
+func FrameCheckpointText(summary string) string {
+	return checkpointPreamble + "\n\n" + summaryOpenTag + "\n" + summary + "\n" + summaryCloseTag + "\n\n" + checkpointContinuation
+}
+
 // checkpointModelWarning returns the operator-facing warning for a local
 // summarizer below the checkpoint-continuation tier, or "" when the model is
 // strong enough or its size cannot be determined.
