@@ -24,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -36,6 +36,7 @@ usage:
   lin tui [options]
   lin compact --session-id <id> [options]
   lin local <list|check|fetch|start|stop|status|test> [options]
+  lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
   lin version
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,
@@ -133,6 +134,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runCompact(args[1:], stdout, stderr)
 	case "local":
 		return runLocal(args[1:], stdout, stderr)
+	case "doctor":
+		return runDoctor(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "lin: unknown command %q\n\n%s", args[0], rootUsage)
 		return exitUsage

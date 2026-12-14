@@ -1,11 +1,11 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
-the local window, and the M12 local-runtime preflight/compatibility checks on branch
-`lin/m12-preflight` (tool version `0.10.0`):
+the local window, the M12 local-runtime preflight/compatibility checks and the M13
+migration-readiness doctor on branch `lin/m13-migration` (tool version `0.11.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -97,6 +97,17 @@ the local window, and the M12 local-runtime preflight/compatibility checks on br
   build, quantization format, required flags, trained context, KV geometry, license and URL).
   Evidence and the honestly-not-covered list (CUDA driver, GPU VRAM, HF reachability):
   [docs/LOCAL-RUNTIME.md](../../docs/LOCAL-RUNTIME.md) section 12.
+- **M13 — migration readiness (`lin doctor`).** `lin doctor --home <dir> [--json]` is a
+  read-only diagnostic for moving the line from DSH (house A) to `lin` (house B) without
+  moving it: it verifies every session journal, inspects the living-memory store through a
+  temporary copy outside the home and live fences, inventories schedules (with active-task
+  targets), subagents/jobs, the recorded tool surface vs lin's six native tools, configuration/
+  anchors/profile, credentials shape (never values), local runtime/models/GPU and the live-port
+  and live-home fences. It prints blockers, a weighted readiness percentage, and three
+  migration gates (parallel read-only clock, single-session handover, full cutover). It never
+  creates, modifies or deletes a file under `--home` and takes no write lease. The plan, gap
+  matrix, stages M0–M4 (with acceptance and rollback) and what must not be migrated yet live in
+  [docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -119,7 +130,9 @@ over a session copy. It also starts no server and makes no provider call.
 **No live home is written by anything here.** `lin chat` refuses a workshop home that overlaps
 `DSH_HOME` or this line's live home (`C:\Linhome\home`); journal writes additionally apply the
 live-sessions refusal rules. The workshop home is an ordinary directory you own, e.g.
-`D:\lin-workshop\home` or `<checkout>\tools\lin\.lin-home`.
+`D:\lin-workshop\home` or `<checkout>\tools\lin\.lin-home`. `lin doctor` reads a home
+(including the live home, for inventory) without writing it: journals are decoded in memory and
+the memory store is opened from a temporary copy created outside the home and every live fence.
 
 ## Build
 
@@ -152,6 +165,7 @@ lin chat [options] [task words...]
 lin tui [options]
 lin compact --session-id <id> [options]
 lin local <list|check|fetch|start|stop|status|test> [options]
+lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
 lin version
 ```
 
@@ -920,7 +934,61 @@ preflight therefore has no CUDA driver or VRAM check (see the M12 "not covered" 
 launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change plus a VRAM
 floor once a GPU exists.
 
-## What is not implemented in M1/M2/M3/M5/M6/M7
+## M13: migration readiness (`lin doctor`)
+
+`lin doctor` answers one question: *what would `lin` need to take over from this home, and what
+still blocks the move?* It is deliberately **read-only** and **does not move anything**. The
+full plan, inventory and gap matrix are in
+[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md).
+
+```powershell
+# human-readable report; exit 0 only when there are no blockers
+lin doctor --home C:\Linhome\home
+
+# machine-readable report (same report, same exit code)
+lin doctor --home C:\Linhome\home --json
+
+# a staged copy outside every live fence, plus an explicit cache / memory copy
+lin doctor --home D:\Linhome-lab\home --local-cache D:\Linhome\local-cache --memory-db D:\Linhome-lab\memory.sqlite3
+```
+
+Eleven checks, each with a weight and the earliest migration gate it blocks when it fails:
+
+| Check | Weight | Gate | What it reports |
+|---|---|---|---|
+| `home_fence` | 2 | handover | `--home` overlaps `DSH_HOME`, `~/.dsh`, `C:\Linhome\home` or `C:\Linhome` (doctor still reads it read-only; `lin` refuses it as a home) |
+| `sessions` | 3 | shadow | every v4 journal verified (torn tail → WARN, corrupt/empty → FAIL), top-level vs subagent counts, events, project keys, resumability |
+| `live_port` | 1 | shadow | `127.0.0.1:5363` listening (PASS; lin never binds it) or free (WARN) |
+| `memory` | 3 | handover | store location (in-home vs external `~/.dsh` vs missing), schema/row counts, FTS/edges/entities/boards, WAL; external-only or unreadable → FAIL; unwritable types (`result`/`task`) → WARN |
+| `config_anchors` | 2 | handover / cutover | `AGENTS.md` present (missing → FAIL); DSH profile present; `file:` plugin dependencies outside the home (WARN) |
+| `credentials_auth` | 2 | handover | `.credentials.yaml` shape (version/records/ref names, never values) and whether `DEEPSEEK_API_KEY` is in the environment; account-route caveat |
+| `tool_surface` | 3 | cutover | recorded tool calls vs lin's six native tools + `memory`; lists missing tools (`vs_*`, `apply_patch`, `memory_*`, `schedule_*`, `subagent`, `job_*`, …) and lin-safe top-level sessions |
+| `subagents_jobs` | 2 | cutover | subagent journals, catalogs and job registrations (lin has no subagent/job engine) |
+| `schedule` | 2 | cutover | schedule store tasks: active tasks and targets (lin has no scheduler) |
+| `workspace_registry` | 1 | cutover | workspace refs vs journals on disk (missing journals are metadata-only) |
+| `local_runtime` | 2 | cutover | cache root fence, pinned models present (0.5B/1.5B/7B), runtime variants (CPU/CUDA), GPU probe, RAM, latest PID record (presence/size only; use `lin local check` for SHA/floor checks) |
+
+**Readiness** = `round(100 × score / weight)` with PASS = full weight, WARN = half, FAIL = 0
+(total weight 23). **Gates:** shadow = no shadow FAIL; handover = no shadow/handover FAIL;
+cutover = no FAIL. `result` is `READY` (no blockers) or `NOT_READY`; `blockers` are the FAIL
+checks, `warnings` the WARN checks. **Exit codes:** 0 READY, 1 NOT_READY (the report is still
+complete — read its gates), 2 usage, 3 home/data error.
+
+Read-only proof: journals are read and decoded in memory; the memory store is copied to a
+temp directory outside the home and live fences and opened from there; no lease is taken; no
+content request is made (the live-port check is a loopback TCP connect only); no provider is
+called. Tests assert the home tree is byte-identical before/after and that no credential value
+appears in JSON or human output. The live-copy test (`TestDoctorCLILiveCopy`) copies
+`C:\Linhome\home` + the live memory store (main + `-wal` + `-shm`) into a temp directory and
+runs only on the copy; it skips under `-short` or when the live home/store is absent.
+
+What it does not do: run a model turn, verify a restore from a snapshot, validate a DSH profile
+by loading it, verify model SHA-256 (`lin local check --model <id>` does), probe a recorded
+pid's liveness, or make a home safe. See
+[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md) for the inventory, gap matrix, M0–M4
+stages, acceptance/rollback and the list of what must not be migrated yet.
+
+## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
 and the next milestone): interactive approvals/prompts (the allowlist denies instead), skills,
@@ -942,13 +1010,17 @@ continuation on this CPU was delivered and measured in M10 (see
 [docs/M10-7B.md](../../docs/M10-7B.md) — CPU 7B is batch-paced; a 12–16 GB GPU remains the
 interactive-host target); the local-runtime preflight (fetch/start gating, `lin local check`, and
 the registry compatibility metadata) was delivered in M12 (see
-[docs/LOCAL-RUNTIME.md](../../docs/LOCAL-RUNTIME.md) section 12). Still open: staged
-compaction of a region larger than the local window, interactive approvals (and a
-permission-policy switcher), mouse
-support, images/attachments and Markdown rendering, `/fork` branching, background
-jobs/schedules/subagents, and the live shared-home soak (a browser opening the session in the
-real web UI against a shared home), not the journal, presets, projections, write path, or lease,
-which are proven at module level.
+[docs/LOCAL-RUNTIME.md](../../docs/LOCAL-RUNTIME.md) section 12); staged compaction of a region
+larger than the local window was delivered in M11 (see
+[docs/M11-STAGED-COMPACTION.md](../../docs/M11-STAGED-COMPACTION.md)); and the read-only
+migration-readiness doctor was delivered in M13 (see
+[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)). Still open: interactive approvals (and
+a permission-policy switcher), mouse support, images/attachments and Markdown rendering,
+`/fork` branching, background jobs/schedules/subagents, the Lead-session tool surface
+(`vs_*`, `apply_patch`, free shell / external workspaces), account-route auth, and the live
+shared-home soak (a browser opening the session in the real web UI against a shared home) —
+the journal, presets, projections, write path and lease are proven at module level, and M13
+names the exact remaining blockers per migration stage.
 
 ---
 
@@ -1130,6 +1202,11 @@ go test ./internal/tui -v
 go test ./internal/chat -run 'TestStatus|TestBindRoute|TestSetModel|TestCompactThroughRunner|TestHistoryFromEvents|TestStreamDeltas' -v
 go test ./cmd/lin -run 'TestTUI|TestBuildChatConfig' -v
 go test ./internal/journal -run TestListSessions -v
+
+# M13 migration doctor (offline; the live-copy test skips under -short or when live is absent)
+go test ./internal/doctor -v
+go test ./cmd/lin -run 'TestDoctor' -v
+go test ./cmd/lin -run TestDoctorCLILiveCopy -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -1219,7 +1296,8 @@ root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\session
 
 ```text
 tools/lin/
-  cmd/lin/                     CLI: journal commands, chat command, exit codes, reports
+  cmd/lin/                     CLI: journal commands, chat command, doctor command, exit codes,
+                               reports
   cmd/linmock/                 offline loopback Messages endpoint for the M2 drill (dev helper)
   internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
                                v4 writer, Windows named-semaphore / POSIX flock lease, layout
@@ -1238,6 +1316,10 @@ tools/lin/
                                plugin schema detection/creation, FTS trigger tokenizer, search,
                                timeline/get/board/stats, schema-compatible writes, capped
                                prompt-injection block, model-facing tool dispatcher
+  internal/doctor/             M13 read-only migration diagnostic: journal verification +
+                               inventory, memory copy/schema/counts, schedule/subagent/job
+                               scan, tool-surface parity, anchors/profile/credentials shape,
+                               local runtime/GPU, live-home/live-port fences, readiness + gates
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```

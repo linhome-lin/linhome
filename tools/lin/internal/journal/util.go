@@ -34,7 +34,10 @@ import (
 // 0.10.0 (M12) added the local-runtime preflight (`lin local check`, fetch/start
 // gating) and the registry compatibility metadata; no journal change (see
 // docs/LOCAL-RUNTIME.md section 12).
-const Version = "0.10.0"
+// 0.11.0 (M13) added the read-only migration-readiness doctor (`lin doctor`):
+// journal verification/inventory, memory/tool/schedule/subagent/config/credential
+// inspection and readiness gates; no journal change (see docs/MIGRATION-PLAN.md).
+const Version = "0.11.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.
