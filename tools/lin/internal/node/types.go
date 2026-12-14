@@ -85,6 +85,10 @@ type NodeRecord struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	PublicKey string `json:"public_key"`
+	// EncPublicKey is the node's X25519 content-encryption public key,
+	// derived from its Ed25519 seed. Optional for compatibility with M15
+	// lines; content replication requires every authorized node to carry it.
+	EncPublicKey string `json:"enc_public_key,omitempty"`
 }
 
 // Policy is the genesis-baked lease policy. The prototype supports
@@ -160,28 +164,39 @@ type CheckpointBody struct {
 	PrevCheckpoint string          `json:"prev_checkpoint,omitempty"`
 	Journal        JournalSnapshot `json:"journal"`
 	Note           string          `json:"note,omitempty"`
+	// Content binds this signed checkpoint to one immutable encrypted content
+	// bundle (M17). Optional: M15 checkpoints seal digests only.
+	Content *ContentRef `json:"content,omitempty"`
 }
 
 // NodeDescriptor is the public, unsigned descriptor published in the shared
 // transport so a founder can authorize a peer by node ID. Signatures are
 // verified against the genesis node list, never against this file.
 type NodeDescriptor struct {
-	Version   int    `json:"version"`
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	PublicKey string `json:"public_key"`
+	Version      int    `json:"version"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	PublicKey    string `json:"public_key"`
+	EncPublicKey string `json:"enc_public_key,omitempty"`
 }
 
 // NodeConfig is the local node.json: public identity plus local transport and
 // line binding. The private seed lives in node.key beside it.
 type NodeConfig struct {
-	Version   int    `json:"version"`
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	PublicKey string `json:"public_key"`
-	Shared    string `json:"shared"`
-	Line      string `json:"line,omitempty"`
-	CreatedAt int64  `json:"created_at"`
+	Version      int    `json:"version"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	PublicKey    string `json:"public_key"`
+	EncPublicKey string `json:"enc_public_key,omitempty"`
+	Shared       string `json:"shared"`
+	Line         string `json:"line,omitempty"`
+	CreatedAt    int64  `json:"created_at"`
+	// RecoveredAt and AdoptOwnLog are set only by key restore. AdoptOwnLog lets
+	// the next sync adopt this node's verified signed log from the transport
+	// once, which a normal node is never allowed to do (M15 keeps the local own
+	// log authoritative).
+	RecoveredAt int64 `json:"recovered_at,omitempty"`
+	AdoptOwnLog bool  `json:"adopt_own_log,omitempty"`
 }
 
 // NodeSummary is the node identity shown by status and results.
@@ -196,12 +211,13 @@ type NodeSummary struct {
 // checkpoint forks, the branch under the higher lease epoch), never an
 // automatic decision about truth.
 type Branch struct {
-	Event         string `json:"event"`
-	Author        string `json:"author,omitempty"`
-	AuthorName    string `json:"author_name,omitempty"`
-	Epoch         int64  `json:"epoch,omitempty"`
-	Ts            int64  `json:"ts,omitempty"`
-	JournalDigest string `json:"journal_digest,omitempty"`
+	Event         string      `json:"event"`
+	Author        string      `json:"author,omitempty"`
+	AuthorName    string      `json:"author_name,omitempty"`
+	Epoch         int64       `json:"epoch,omitempty"`
+	Ts            int64       `json:"ts,omitempty"`
+	JournalDigest string      `json:"journal_digest,omitempty"`
+	Content       *ContentRef `json:"content,omitempty"`
 }
 
 // Fork is a deterministically named conflict: either two valid claims at one
@@ -260,6 +276,7 @@ type CheckpointView struct {
 	JournalEvents int64            `json:"journal_events"`
 	Note          string           `json:"note,omitempty"`
 	Journal       *JournalSnapshot `json:"journal,omitempty"`
+	Content       *ContentRef      `json:"content,omitempty"`
 }
 
 // State is the folded view of all verified events this node holds. Health is
@@ -341,13 +358,17 @@ type SyncOptions struct {
 
 // SyncResult reports one replication round.
 type SyncResult struct {
-	Status       *Status  `json:"status"`
-	Pulled       []string `json:"pulled_authors,omitempty"`
-	PeerBehind   []string `json:"peer_behind_authors,omitempty"`
-	Mirrored     []string `json:"mirrored_authors,omitempty"`
-	NewEvents    int      `json:"new_events"`
-	SharedEvents int      `json:"shared_events"`
-	Published    bool     `json:"published"`
+	Status           *Status  `json:"status"`
+	Pulled           []string `json:"pulled_authors,omitempty"`
+	PeerBehind       []string `json:"peer_behind_authors,omitempty"`
+	Mirrored         []string `json:"mirrored_authors,omitempty"`
+	NewEvents        int      `json:"new_events"`
+	SharedEvents     int      `json:"shared_events"`
+	Published        bool     `json:"published"`
+	PulledContent    []string `json:"pulled_content,omitempty"`
+	MirroredContent  []string `json:"mirrored_content,omitempty"`
+	MissingContent   []string `json:"missing_content,omitempty"`
+	AdoptedOwnEvents int      `json:"adopted_own_events,omitempty"`
 }
 
 // ClaimOptions configures `lin node claim`.
@@ -370,11 +391,17 @@ type ClaimResult struct {
 
 // CheckpointOptions configures `lin node checkpoint`.
 type CheckpointOptions struct {
-	Dir    string
-	Shared string
-	Home   string
-	Note   string
-	Now    time.Time
+	Dir       string
+	Shared    string
+	Home      string
+	Note      string
+	Now       time.Time
+	Replicate bool
+	// MemoryDB optionally names the living-memory store to snapshot; empty
+	// looks for <home>/memory.sqlite3 then <home>/dsh-living-memory/memory.sqlite3.
+	MemoryDB string
+	// NoWorkspace excludes <home>/workspace from a replicated bundle.
+	NoWorkspace bool
 }
 
 // CheckpointResult reports a sealed checkpoint.
@@ -382,6 +409,7 @@ type CheckpointResult struct {
 	Status     *Status         `json:"status"`
 	Event      string          `json:"event"`
 	Checkpoint *CheckpointView `json:"checkpoint"`
+	Content    *ContentRef     `json:"content,omitempty"`
 }
 
 // ReleaseOptions configures `lin node release`.

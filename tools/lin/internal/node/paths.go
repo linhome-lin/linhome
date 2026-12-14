@@ -84,8 +84,19 @@ func replicaLogPath(nodeDir, author string) string {
 	return filepath.Join(nodeDir, ReplicaDir, author+".ndjson")
 }
 func conflictsDirPath(nodeDir string) string { return filepath.Join(nodeDir, ConflictsDir) }
+func localContentDir(nodeDir string) string  { return filepath.Join(nodeDir, ContentDir) }
+func localContentPath(nodeDir, bundleSha string) string {
+	return filepath.Join(nodeDir, ContentDir, bundleSha+".linc")
+}
 func sharedNodesPath(shared string) string   { return filepath.Join(shared, SharedNodesDir) }
 func sharedLogsPath(shared string) string    { return filepath.Join(shared, SharedLogsDir) }
+func sharedContentRoot(shared string) string { return filepath.Join(shared, ContentDir) }
+func sharedContentAuthorDir(shared, author string) string {
+	return filepath.Join(shared, ContentDir, author)
+}
+func sharedContentPath(shared, author, bundleSha string) string {
+	return filepath.Join(shared, ContentDir, author, bundleSha+".linc")
+}
 func sharedNodePath(shared, nodeID string) string {
 	return filepath.Join(shared, SharedNodesDir, nodeID+DescriptorSuffix)
 }

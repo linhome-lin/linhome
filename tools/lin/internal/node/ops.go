@@ -220,13 +220,18 @@ func Init(opts InitOptions) (*InitResult, error) {
 		return nil, err
 	}
 	id := NodeID(publicKey)
+	encPublicText, err := encryptionPublicKeyTextForSeed(privateKey.Seed())
+	if err != nil {
+		return nil, err
+	}
 	config := NodeConfig{
-		Version:   NodeVersion,
-		ID:        id,
-		Name:      name,
-		PublicKey: PublicKeyText(publicKey),
-		Shared:    shared,
-		CreatedAt: now,
+		Version:      NodeVersion,
+		ID:           id,
+		Name:         name,
+		PublicKey:    PublicKeyText(publicKey),
+		EncPublicKey: encPublicText,
+		Shared:       shared,
+		CreatedAt:    now,
 	}
 
 	var genesis *Event
@@ -478,6 +483,10 @@ func syncInternal(opts SyncOptions) (*syncOutcome, error) {
 	pulled := make([]string, 0)
 	peerBehind := make([]string, 0)
 	newEvents := 0
+	adoptedOwnEvents := 0
+	adoptOwnLog := false
+	clearAdoptFlag := false
+	var adoptedOwnForWrite []*Event
 	for _, author := range authors {
 		localEvents := localLogs[author]
 		sharedEventsFor, hasShared := sharedLogs[author]
@@ -490,8 +499,22 @@ func syncInternal(opts SyncOptions) (*syncOutcome, error) {
 			switch relation {
 			case 0, 2: // equal, or local is ahead of the shared copy (unpublished local events)
 				merged[author] = localEvents
+				if loaded.Config.AdoptOwnLog && len(localEvents) > 0 {
+					clearAdoptFlag = true
+				}
 			case 1:
-				return nil, journal.Dataf("shared copy of own log %s contains %d event(s) this node never wrote; refusing to adopt them as its own history", author, len(sharedEventsFor)-len(localEvents))
+				// A node restored from key shares has no local own log; its
+				// verified signed history lives in the transport. Adopt it only
+				// when key restore set adopt_own_log (and verify the whole merged
+				// set below); ordinary nodes keep the M15 fail-closed rule.
+				if !loaded.Config.AdoptOwnLog {
+					return nil, journal.Dataf("shared copy of own log %s contains %d event(s) this node never wrote; refusing to adopt them as its own history", author, len(sharedEventsFor)-len(localEvents))
+				}
+				merged[author] = sharedEventsFor
+				adoptOwnLog = true
+				adoptedOwnEvents = len(sharedEventsFor) - len(localEvents)
+				adoptedOwnForWrite = sharedEventsFor
+				clearAdoptFlag = true
 			default:
 				conflictPath, saveErr := saveConflict(loaded.Dir, author, sharedEventsFor)
 				if saveErr != nil {
@@ -530,6 +553,11 @@ func syncInternal(opts SyncOptions) (*syncOutcome, error) {
 		return nil, err
 	}
 	state := BuildState(def, merged, now)
+	if adoptOwnLog {
+		if err := writeLogAtomic(ownLogPath(loaded.Dir), adoptedOwnForWrite, 0o600); err != nil {
+			return nil, fmt.Errorf("adopt verified own log from the transport: %w", err)
+		}
+	}
 
 	// Persist local replicas only after the whole merge verified.
 	for author, events := range merged {
@@ -550,6 +578,10 @@ func syncInternal(opts SyncOptions) (*syncOutcome, error) {
 	}
 	if loaded.Config.Shared != shared {
 		loaded.Config.Shared = shared
+		configDirty = true
+	}
+	if clearAdoptFlag && loaded.Config.AdoptOwnLog {
+		loaded.Config.AdoptOwnLog = false
 		configDirty = true
 	}
 	if configDirty {
@@ -603,14 +635,22 @@ func syncInternal(opts SyncOptions) (*syncOutcome, error) {
 		}
 		mirrored = append(mirrored, author)
 	}
+	pulledContent, mirroredContent, missingContent, err := syncContent(loaded, def, shared, merged, state)
+	if err != nil {
+		return nil, err
+	}
 	result := &SyncResult{
-		Status:       statusFrom(loaded, &localView{logs: merged, def: def, state: state, ownLog: ownEvents}, shared, now),
-		Pulled:       pulled,
-		PeerBehind:   peerBehind,
-		Mirrored:     mirrored,
-		NewEvents:    newEvents,
-		SharedEvents: sharedEvents,
-		Published:    published,
+		Status:           statusFrom(loaded, &localView{logs: merged, def: def, state: state, ownLog: ownEvents}, shared, now),
+		Pulled:           pulled,
+		PeerBehind:       peerBehind,
+		Mirrored:         mirrored,
+		NewEvents:        newEvents,
+		SharedEvents:     sharedEvents,
+		Published:        published,
+		PulledContent:    pulledContent,
+		MirroredContent:  mirroredContent,
+		MissingContent:   missingContent,
+		AdoptedOwnEvents: adoptedOwnEvents,
 	}
 	return &syncOutcome{loaded: loaded, def: def, state: state, logs: merged, shared: shared, result: result}, nil
 }
@@ -631,7 +671,20 @@ func Sync(opts SyncOptions) (*SyncResult, error) {
 		}
 		return result, journal.Dataf("line view is %s (%s, %d fault(s)); evidence is preserved locally and published to %s; no write is allowed until the conflict is resolved", health, forkText, len(result.Status.Faults), outcome.shared)
 	}
+	if gapErr := contentGapError(result); gapErr != nil {
+		return result, gapErr
+	}
 	return result, nil
+}
+
+// contentGapError reports checkpoints whose sealed content bundle is missing
+// from both the local cache and the transport. Writes fail closed because
+// continuing on an unverified home could silently drop sealed work.
+func contentGapError(result *SyncResult) error {
+	if result == nil || len(result.MissingContent) == 0 {
+		return nil
+	}
+	return journal.Dataf("line content is incomplete: %d checkpoint content bundle(s) are unavailable (%s); sync from a node that holds them before writing", len(result.MissingContent), strings.Join(result.MissingContent, ", "))
 }
 
 // appendAndPublish appends one signed event to the local own log, publishes it
@@ -686,6 +739,9 @@ func (outcome *syncOutcome) nextOwnEvent(kind string, ts int64, body any) (*Even
 func Claim(opts ClaimOptions) (*ClaimResult, error) {
 	outcome, err := syncInternal(SyncOptions{Dir: opts.Dir, Shared: opts.Shared, Now: opts.Now})
 	if err != nil {
+		return nil, err
+	}
+	if err := contentGapError(outcome.result); err != nil {
 		return nil, err
 	}
 	now := nowMillis(opts.Now)
@@ -747,6 +803,9 @@ func Checkpoint(opts CheckpointOptions) (*CheckpointResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := contentGapError(outcome.result); err != nil {
+		return nil, err
+	}
 	now := nowMillis(opts.Now)
 	self := outcome.loaded.Config.ID
 	checkLease := func(state *State) (*LeaseView, error) {
@@ -768,42 +827,90 @@ func Checkpoint(opts CheckpointOptions) (*CheckpointResult, error) {
 		}
 		return lease, nil
 	}
+	note := strings.TrimSpace(opts.Note)
+	if len(note) > 4000 {
+		return nil, journal.Usagef("node: --note is too long (limit 4000 bytes)")
+	}
 	state := BuildState(outcome.def, outcome.logs, now)
 	lease, err := checkLease(state)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := SnapshotJournal(opts.Home)
-	if err != nil {
-		return nil, err
-	}
-	// Reading and decoding a large journal home can take time. With a real
-	// clock, re-check the lease at the timestamp the checkpoint will carry so a
-	// snapshot that finished after expiry is never signed as in-term.
-	if opts.Now.IsZero() {
-		now = nowMillis(time.Time{})
-		state = BuildState(outcome.def, outcome.logs, now)
-		lease, err = checkLease(state)
-		if err != nil {
+
+	var body CheckpointBody
+	if opts.Replicate {
+		if err := contentEncryptionReady(outcome.def, outcome.loaded); err != nil {
 			return nil, err
 		}
-	}
-	prevCheckpoint := ""
-	if state.Head != nil {
-		prevCheckpoint = state.Head.Event
-	} else if len(state.Heads) > 0 {
-		return nil, journal.Dataf("refusing to checkpoint: %d checkpoint heads exist without a unique head; resolve the fork first", len(state.Heads))
-	}
-	note := strings.TrimSpace(opts.Note)
-	if len(note) > 4000 {
-		return nil, journal.Usagef("node: --note is too long (limit 4000 bytes)")
-	}
-	body := CheckpointBody{
-		Epoch:          lease.Epoch,
-		Lease:          lease.ClaimEvent,
-		PrevCheckpoint: prevCheckpoint,
-		Journal:        *snapshot,
-		Note:           note,
+		homeAbs, homeErr := resolveContentHome(opts.Home, "content home")
+		if homeErr != nil {
+			return nil, homeErr
+		}
+		collection, collectErr := collectContentFiles(homeAbs, strings.TrimSpace(opts.MemoryDB), !opts.NoWorkspace)
+		if collectErr != nil {
+			return nil, collectErr
+		}
+		// Collecting and hashing a home can take time. With a real clock,
+		// re-check the lease at the timestamp the checkpoint will carry so a
+		// snapshot that finished after expiry is never signed as in-term.
+		if opts.Now.IsZero() {
+			now = nowMillis(time.Time{})
+			state = BuildState(outcome.def, outcome.logs, now)
+			lease, err = checkLease(state)
+			if err != nil {
+				return nil, err
+			}
+		}
+		prevCheckpoint, prevErr := checkpointPrev(state)
+		if prevErr != nil {
+			return nil, prevErr
+		}
+		payload, payloadErr := buildContentPayload(collection, outcome.def, outcome.loaded, now, note)
+		if payloadErr != nil {
+			return nil, payloadErr
+		}
+		bundleBytes, ref, _, bundleErr := buildContentBundle(outcome.def, outcome.loaded, payload, lease.Epoch, lease.ClaimEvent, prevCheckpoint, now)
+		if bundleErr != nil {
+			return nil, bundleErr
+		}
+		if err := publishContentBundle(outcome.loaded, outcome.shared, bundleBytes, ref); err != nil {
+			return nil, err
+		}
+		body = CheckpointBody{
+			Epoch:          lease.Epoch,
+			Lease:          lease.ClaimEvent,
+			PrevCheckpoint: prevCheckpoint,
+			Journal:        payload.Manifest.Journal,
+			Note:           note,
+			Content:        ref,
+		}
+	} else {
+		snapshot, snapshotErr := SnapshotJournal(opts.Home)
+		if snapshotErr != nil {
+			return nil, snapshotErr
+		}
+		// Reading and decoding a large journal home can take time. With a real
+		// clock, re-check the lease at the timestamp the checkpoint will carry so
+		// a snapshot that finished after expiry is never signed as in-term.
+		if opts.Now.IsZero() {
+			now = nowMillis(time.Time{})
+			state = BuildState(outcome.def, outcome.logs, now)
+			lease, err = checkLease(state)
+			if err != nil {
+				return nil, err
+			}
+		}
+		prevCheckpoint, prevErr := checkpointPrev(state)
+		if prevErr != nil {
+			return nil, prevErr
+		}
+		body = CheckpointBody{
+			Epoch:          lease.Epoch,
+			Lease:          lease.ClaimEvent,
+			PrevCheckpoint: prevCheckpoint,
+			Journal:        *snapshot,
+			Note:           note,
+		}
 	}
 	event, err := outcome.nextOwnEvent(KindCheckpoint, now, body)
 	if err != nil {
@@ -826,9 +933,22 @@ func Checkpoint(opts CheckpointOptions) (*CheckpointResult, error) {
 		JournalBytes:  body.Journal.TotalBytes,
 		JournalEvents: body.Journal.TotalEvents,
 		Note:          body.Note,
-		Journal:       snapshot,
+		Journal:       &body.Journal,
+		Content:       body.Content,
 	}
-	return &CheckpointResult{Status: updatedStatus, Event: event.ID, Checkpoint: &view}, nil
+	return &CheckpointResult{Status: updatedStatus, Event: event.ID, Checkpoint: &view, Content: body.Content}, nil
+}
+
+// checkpointPrev returns the current unique checkpoint head, or an error when
+// the line is forked (multiple heads) and no single parent can be chosen.
+func checkpointPrev(state *State) (string, error) {
+	if state.Head != nil {
+		return state.Head.Event, nil
+	}
+	if len(state.Heads) > 0 {
+		return "", journal.Dataf("refusing to checkpoint: %d checkpoint heads exist without a unique head; resolve the fork first", len(state.Heads))
+	}
+	return "", nil
 }
 
 // Release voluntarily gives up this node's lease so a successor can take over
@@ -836,6 +956,9 @@ func Checkpoint(opts CheckpointOptions) (*CheckpointResult, error) {
 func Release(opts ReleaseOptions) (*ReleaseResult, error) {
 	outcome, err := syncInternal(SyncOptions{Dir: opts.Dir, Shared: opts.Shared, Now: opts.Now})
 	if err != nil {
+		return nil, err
+	}
+	if err := contentGapError(outcome.result); err != nil {
 		return nil, err
 	}
 	now := nowMillis(opts.Now)

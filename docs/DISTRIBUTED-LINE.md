@@ -20,6 +20,20 @@ Companion: [`tools/lin/README.md`](../tools/lin/README.md) § M15 and the code u
 [`tools/lin/internal/node/`](../tools/lin/internal/node/line.go) and
 [`tools/lin/cmd/lin/node.go`](../tools/lin/cmd/lin/node.go).
 
+> **Update — M17 Stage 1 (branch `lin/m17-stage1`, from this branch @ `f83f42a8`).**
+> The Stage 1 lab items that M15 left open are implemented and drilled in
+> [M17-STAGE1.md](M17-STAGE1.md): encrypted content replication bound to signed
+> checkpoints (v4 journals, consistent living-memory copy, `AGENTS.md`,
+> workspace, public key metadata), verified restore into a working home,
+> content-aware TTL failover and partition/fork preservation, and 2-of-3
+> (configurable) Shamir node-key backup/recovery with one-time verified
+> own-log adoption. The evidence is a two-node temp-dir lab drill (121 checks;
+> restored journals accepted by the shipped DSH reader/UI and M4 web drill).
+> This document remains the M15 protocol baseline; M17 does **not** deliver a
+> network transport, threshold/quorum authority, revocation/rotation, root/line
+> recovery ceremonies, `fork/resolve` events, interpreter provenance or live
+> cutover — see M17 §6 and §3.3 below.
+
 ---
 
 ## 0. Verdict for Dima
@@ -699,6 +713,11 @@ on purpose.
   (no threshold root/executor yet); content replication is only as current as the last sync;
   B is a second copy of the same person's environment, not yet an independent life.
 
+> **M17 status (lab):** the content replication and key-backup mechanics of this stage are
+> implemented and drilled on `lin/m17-stage1`; see [M17-STAGE1.md](M17-STAGE1.md). The
+> deployment items above (real second machine/site, TTL/heartbeat operations, root/executor
+> custody, legal advice) remain open.
+
 ### 3.3 Stage 2 — three nodes, independent locations
 
 Goal: remove single-location and single-key failure; make authority Byzantine-tolerant within
@@ -1013,6 +1032,12 @@ truncated shared log is reported as `peer_behind`, the local replica keeps the e
 verified longer log is mirrored back to repair the transport.
 
 ### 4.6 What is not implemented, and test-run caveat
+
+> **M17 update:** content replication (encrypted, checkpoint-bound) and node-key
+> backup/recovery are now implemented on `lin/m17-stage1`; see
+> [M17-STAGE1.md](M17-STAGE1.md). The M15 list below describes the M15 baseline;
+> network transport, threshold/quorum, revocation, fork resolution, root/line
+> recovery ceremonies and interpreter provenance are still open.
 
 **Not implemented in M15** (do not infer from "prototype"): network/gossip transport; journal
 or memory content replication (only signed checkpoint digests replicate); transport

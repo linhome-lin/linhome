@@ -239,7 +239,7 @@ func nodeAssertTreeUnchanged(t *testing.T, label string, before, after map[strin
 
 func TestNodeCLIUsageAndHelp(t *testing.T) {
 	code, stdout, _ := runCLI(t, "help")
-	if code != 0 || !strings.Contains(stdout, "lin node <init|status|sync|claim|checkpoint|release>") {
+	if code != 0 || !strings.Contains(stdout, "lin node <init|status|sync|claim|checkpoint|release|content|key>") {
 		t.Fatalf("root usage missing node command: code=%d stdout=%q", code, stdout)
 	}
 	code, _, stderr := nodeCLI(t)
@@ -247,13 +247,19 @@ func TestNodeCLIUsageAndHelp(t *testing.T) {
 		t.Fatalf("node without subcommand: code=%d stderr=%q", code, stderr)
 	}
 	code, stdout, _ = nodeCLI(t, "help")
-	if code != 0 || !strings.Contains(stdout, "lin node — signed distributed-line prototype") {
+	if code != 0 || !strings.Contains(stdout, "lin node — distributed-line prototype") {
 		t.Fatalf("node help: code=%d stdout=%q", code, stdout)
 	}
 	for _, subcommand := range []string{"init", "status", "sync", "claim", "checkpoint", "release"} {
 		code, stdout, _ = nodeCLI(t, subcommand, "--help")
 		if code != 0 || !strings.Contains(stdout, "usage: lin node "+subcommand) {
 			t.Fatalf("node %s --help: code=%d stdout=%q", subcommand, code, stdout)
+		}
+	}
+	for _, group := range []string{"content", "key"} {
+		code, stdout, _ = nodeCLI(t, group, "--help")
+		if code != 0 || !strings.Contains(stdout, "lin node "+group+" —") {
+			t.Fatalf("node %s --help: code=%d stdout=%q", group, code, stdout)
 		}
 	}
 	code, _, stderr = nodeCLI(t, "bogus")

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -37,10 +38,12 @@ func ParsePublicKey(text string) (ed25519.PublicKey, error) {
 
 // LoadedNode is one local node read from its private directory.
 type LoadedNode struct {
-	Dir        string
-	Config     NodeConfig
-	PrivateKey ed25519.PrivateKey
-	PublicKey  ed25519.PublicKey
+	Dir           string
+	Config        NodeConfig
+	PrivateKey    ed25519.PrivateKey
+	PublicKey     ed25519.PublicKey
+	EncPrivateKey *ecdh.PrivateKey
+	EncPublicKey  *ecdh.PublicKey
 }
 
 // LoadNode reads node.json and node.key and checks that the key matches the
@@ -93,7 +96,28 @@ func LoadNode(dirRaw string) (*LoadedNode, error) {
 	if !derived.Equal(publicKey) {
 		return nil, journal.Dataf("node %s: %s does not match the public key in %s", dir, NodeKeyFile, NodeConfigFile)
 	}
-	return &LoadedNode{Dir: dir, Config: config, PrivateKey: privateKey, PublicKey: publicKey}, nil
+	encPrivateKey, err := deriveEncryptionPrivateKey(seed)
+	if err != nil {
+		return nil, journal.Dataf("node %s: %v", dir, err)
+	}
+	encPublicKey := encPrivateKey.PublicKey()
+	derivedEncText := encPublicKeyText(encPublicKey)
+	if config.EncPublicKey == "" {
+		// Node directories created before M17 have no stored encryption key;
+		// derive it in memory so new content operations can use the node. The
+		// file is not rewritten by a read.
+		config.EncPublicKey = derivedEncText
+	} else if config.EncPublicKey != derivedEncText {
+		return nil, journal.Dataf("node %s: %s does not match the encryption key derived from %s", dir, NodeConfigFile, NodeKeyFile)
+	}
+	return &LoadedNode{
+		Dir:           dir,
+		Config:        config,
+		PrivateKey:    privateKey,
+		PublicKey:     publicKey,
+		EncPrivateKey: encPrivateKey,
+		EncPublicKey:  encPublicKey,
+	}, nil
 }
 
 // writeNodeConfig persists node.json atomically.
@@ -153,20 +177,21 @@ func ReadDescriptor(path string) (*NodeDescriptor, error) {
 	// which carries local fields (shared, line, created_at) beside the identity.
 	var descriptor NodeDescriptor
 	var file struct {
-		Version   int    `json:"version"`
-		ID        string `json:"id"`
-		Name      string `json:"name"`
-		PublicKey string `json:"public_key"`
-		Shared    string `json:"shared,omitempty"`
-		Line      string `json:"line,omitempty"`
-		CreatedAt int64  `json:"created_at,omitempty"`
+		Version      int    `json:"version"`
+		ID           string `json:"id"`
+		Name         string `json:"name"`
+		PublicKey    string `json:"public_key"`
+		EncPublicKey string `json:"enc_public_key,omitempty"`
+		Shared       string `json:"shared,omitempty"`
+		Line         string `json:"line,omitempty"`
+		CreatedAt    int64  `json:"created_at,omitempty"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&file); err != nil {
 		return nil, journal.Dataf("parse descriptor %s: %v", path, err)
 	}
-	descriptor = NodeDescriptor{Version: file.Version, ID: file.ID, Name: file.Name, PublicKey: file.PublicKey}
+	descriptor = NodeDescriptor{Version: file.Version, ID: file.ID, Name: file.Name, PublicKey: file.PublicKey, EncPublicKey: file.EncPublicKey}
 	if descriptor.Version != NodeVersion {
 		return nil, journal.Dataf("descriptor %s: unsupported version %d", path, descriptor.Version)
 	}
@@ -179,6 +204,11 @@ func ReadDescriptor(path string) (*NodeDescriptor, error) {
 	}
 	if expected := NodeID(publicKey); descriptor.ID != expected {
 		return nil, journal.Dataf("descriptor %s: id %s does not match public key (expected %s)", path, descriptor.ID, expected)
+	}
+	if descriptor.EncPublicKey != "" {
+		if _, err := parseEncPublicKey(descriptor.EncPublicKey); err != nil {
+			return nil, journal.Dataf("descriptor %s: %v", path, err)
+		}
 	}
 	return &descriptor, nil
 }
@@ -210,10 +240,11 @@ func ResolveAuthorizeTarget(shared, target string) (*NodeDescriptor, error) {
 // transport. It contains no private material.
 func publishDescriptor(shared string, config NodeConfig) error {
 	descriptor := NodeDescriptor{
-		Version:   NodeVersion,
-		ID:        config.ID,
-		Name:      config.Name,
-		PublicKey: config.PublicKey,
+		Version:      NodeVersion,
+		ID:           config.ID,
+		Name:         config.Name,
+		PublicKey:    config.PublicKey,
+		EncPublicKey: config.EncPublicKey,
 	}
 	data, err := json.MarshalIndent(descriptor, "", "  ")
 	if err != nil {
@@ -225,12 +256,12 @@ func publishDescriptor(shared string, config NodeConfig) error {
 
 // nodeRecordFromDescriptor converts a descriptor to the genesis node record.
 func nodeRecordFromDescriptor(descriptor *NodeDescriptor) NodeRecord {
-	return NodeRecord{ID: descriptor.ID, Name: descriptor.Name, PublicKey: descriptor.PublicKey}
+	return NodeRecord{ID: descriptor.ID, Name: descriptor.Name, PublicKey: descriptor.PublicKey, EncPublicKey: descriptor.EncPublicKey}
 }
 
 // nodeRecordForConfig is the genesis node record of the local node.
 func nodeRecordForConfig(config NodeConfig) NodeRecord {
-	return NodeRecord{ID: config.ID, Name: config.Name, PublicKey: config.PublicKey}
+	return NodeRecord{ID: config.ID, Name: config.Name, PublicKey: config.PublicKey, EncPublicKey: config.EncPublicKey}
 }
 
 // stageDirExists reports whether dir exists and is non-empty.

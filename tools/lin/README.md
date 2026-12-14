@@ -1,12 +1,12 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
 the local window, the M12 local-runtime preflight/compatibility checks, the M13
-migration-readiness doctor and the M15 distributed-line prototype on branch
-`lin/m15-distributed` (from `lin/m13-migration`; tool version `0.12.0`):
+migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-migration`) and
+M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`; tool version `0.13.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -122,7 +122,11 @@ migration-readiness doctor and the M15 distributed-line prototype on branch
   [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md). This is a prototype: file
   transport only, no content replication, no threshold/quorum, no revocation or fork
   resolution, no key recovery, no interpreter provenance. M15 tests are offline and temp-dir
-  only.
+  only. M17 Stage 1 builds on it (same branch line, `lin node` unchanged in basics): encrypted
+  content replication bound to signed checkpoints, verified restore into a working home,
+  content-aware failover and fork preservation, and 2-of-3 (configurable) Shamir node-key
+  backup/recovery — still a file-transport lab prototype. Evidence, threat model and limits:
+  [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -1011,9 +1015,10 @@ stages, acceptance/rollback and the list of what must not be migrated yet.
 `lin node` is the M15 prototype of one line carried by independent bearers. The full design
 (identity model, Trinity/Bitcoin/nonlocality discussion, protocol sketch, threat model,
 governance, staged roadmap) is [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md).
-It is **not** a production distributed system: file transport only, no content replication,
-no quorum/revocation/rotation, no fork resolution, no key recovery. Dima's live server remains
-the only bearer.
+It is **not** a production distributed system: file transport only, no quorum/revocation/
+rotation, no fork resolution, no interpreter provenance. M17 Stage 1 adds encrypted content
+replication and node-key backup/recovery on top of this baseline; see § M17 below and
+[docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). Dima's live server remains the only bearer.
 
 ```powershell
 # 1. two nodes, one shared directory (the file transport); bravo joins first so its public
@@ -1089,6 +1094,89 @@ read-only sealing; live-home/overlap fences; seeding a fresh transport. See
 [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md) §4 for the evidence and the full
 not-implemented list.
 
+## M17 Stage 1: encrypted content replication, failover, forks and key recovery
+
+M17 makes the two-node lab useful for **real continuity** without moving off the file transport:
+the home content itself (v4 journals, a consistent living-memory SQLite copy, `AGENTS.md`,
+workspace files and public key metadata) is encrypted end-to-end, bound into a signed
+checkpoint, replicated through the transport, and verified on restore. Full design, threat
+model, drill evidence and limits: [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). The offline
+drill harness is [`tools/m17/`](../m17/README.md).
+
+```powershell
+# 1. alpha claims epoch 1 and seals a v4 home WITH encrypted content
+lin node claim --dir <root>\node-alpha --ttl 20s
+lin node checkpoint --dir <root>\node-alpha --home <root>\home-alpha --replicate --note "C1"
+
+# 2. bravo syncs (pulls the verified bundle) and rebuilds its own working home
+lin node sync --dir <root>\node-bravo
+lin node content restore --dir <root>\node-bravo --out <root>\home-bravo
+lin node content verify  --dir <root>\node-bravo --home <root>\home-bravo
+
+# 3. after a failover (kill alpha; wait TTL; bravo claims epoch 2), bravo resumes
+#    the same session and seals C3 with new content; alpha returns and catches up:
+lin node sync --dir <root>\node-alpha
+lin node content verify  --dir <root>\node-alpha --home <root>\home-alpha     # exit 3: stale
+lin node content restore --dir <root>\node-alpha --out <root>\home-alpha --replace
+
+# 4. fork drill: on a forked line there is no default branch; choose one explicitly
+lin node content list    --dir <root>\node-alpha --shared <root>\shared-bravo
+lin node content restore --dir <root>\node-alpha --out <root>\home-branch-a --checkpoint <C2>
+
+# 5. node-key backup (Shamir 2-of-3) and recovery from two shares
+lin node key backup  --dir <root>\node-alpha --out <root>\key-shares --shares 3 --threshold 2
+lin node key restore --dir <root>\node-alpha-recovered --shared <root>\shared `
+                     --share <holder1\key-share-1-of-3.json> --share <holder3\key-share-3-of-3.json>
+lin node sync --dir <root>\node-alpha-recovered    # adopts the verified own log once
+```
+
+What M17 proves (offline; `internal/node` + `cmd/lin` `TestNode*` + the
+[`tools/m17`](../m17/README.md) drill; full run **121 checks passed, 0 failed**):
+
+- **Content replication.** One bundle per seal, AES-256-GCM under a fresh random content key;
+  the key is wrapped once per authorized node using X25519 (derived from the node's Ed25519
+  seed) + HKDF-SHA256; the header is signed and bound into the checkpoint as a `content`
+  reference (`bundle_sha256`, `manifest_sha256`, `journal_digest`, counts/flags). The transport
+  holds only ciphertext, signed public metadata and hashes — no keys, no `node.key`, no
+  plaintext home content. The allowlist is journals, `memory.sqlite3` (consistent `VACUUM INTO`
+  copy from main+`-wal`+`-shm`; source only read as bytes), `AGENTS.md`, `workspace/**` (unless
+  `--no-workspace`) and `key-metadata.json` (public keys/fingerprints only); `.credentials*`,
+  profiles, snapshots and the node dir never enter a bundle.
+- **Checkpoint-bound restore.** Restore verifies raw bundle hash, checkpoint/header/epoch/
+  journal binding, author/recipient keys against genesis, Ed25519 signature, key wrap, AEAD,
+  manifest hash, every file hash, the recomputed v4 journal snapshot and the memory store
+  before moving a staged tree into place; a non-empty target needs `--replace`, which preserves
+  the old home as `<out>.pre-restore-<UTC>`. `content verify` is read-only and compares a home
+  with a selected checkpoint; `content list` shows the lineage, heads, cache/transport state.
+- **Failover with content.** Alpha seals C1/C2 with content, is killed without release; bravo
+  syncs, restores, claims epoch 2, verifies its home against C2, resumes the same session and
+  seals C3; alpha returns, syncs without a fork and catches up from C3. The resulting home's
+  journals pass `lin journal verify --require-complete`; the shipped DSH reader (`m2`) and
+  session-controller path (`m3`, 21/21 checks) open the restored journal; the M4 web drill
+  (extended with `-PreparedHome`) passed 83/83 checks on the restored home without reading the
+  live home.
+- **Fork preservation.** When both nodes write during a split, both branches keep their own
+  signed checkpoints and immutable content bundles; sync reports one deterministic
+  `fork-…` ID, writes refuse, no home is silently merged, and restoring a branch requires an
+  explicit `--checkpoint`; `preferred` is only a hint. Resolution is manual (docs/M17 §2.7).
+- **Key recovery.** `lin node key backup` writes configurable K-of-N Shamir shares of the node
+  seed (default 2-of-3, GF(256), checksummed, with public identity metadata); `lin node key
+  restore` reconstructs a node dir only after the reconstructed keys match the recorded node
+  ID/public keys. The recovered node adopts its verified signed own log from the transport
+  once (`adopt_own_log`; ordinary nodes never do), claims the next epoch after expiry, decrypts
+  its sealed content, resumes the session and seals a new checkpoint. Tampered, insufficient
+  or mixed-node shares fail; shares are refused in the shared transport/node dir.
+
+Honest limits: still a file-transport lab with real wall-clock TTLs, 1-of-N signatures, frozen
+membership, no revocation/rotation, no quorum, no `fork/resolve` event, no root/line threshold
+or social recovery, and unencrypted shares (K shares equal the node key). The signed bundle
+header/checkpoint metadata still leaks node IDs, timing, sizes and digests; a stolen node key
+still decrypts that node's content and can sign; a sole fresh node cannot detect an old
+transport rollback. Content is only as current as the last replicated seal; the memory store
+is snapshotted under a quiescent-home expectation; journal headers keep the original absolute
+`cwd`; bundle caps are 64 MiB/file, 256 MiB total, 10,000 files (no streaming). See
+[docs/M17-STAGE1.md](../../docs/M17-STAGE1.md) §6 for the complete list.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1119,15 +1207,20 @@ migration-readiness doctor was delivered in M13 (see
 prototype (`lin node`: signed node identities, file-transport replication, active-writer lease
 with TTL failover/release, signed checkpoints over v4 journals, deterministic fork/fault
 detection) was delivered on branch `lin/m15-distributed` — its design, threat model, roadmap
-and honest limits are in [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md). Still
+and honest limits are in [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.md). M17 Stage
+1 (`lin node checkpoint --replicate`, `lin node content list|verify|restore`, `lin node key
+backup|restore`) adds encrypted content replication bound to signed checkpoints and node-key
+backup/recovery on branch `lin/m17-stage1` — evidence, threat model and limits in
+[docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). Still
 open: interactive approvals (and a permission-policy switcher), mouse support,
 images/attachments and Markdown rendering, `/fork` branching, background
 jobs/schedules/subagents, the Lead-session tool surface (`vs_*`, `apply_patch`, free shell /
 external workspaces), account-route auth, the live shared-home soak (a browser opening the
-session in the real web UI against a shared home), and everything M15 left for later: real
-network/gossip transports, encrypted journal/memory content replication, threshold/quorum
-certificates, membership revocation/rotation, key recovery, fork resolution, interpreter
-provenance and local-model bearers — the journal, presets, projections, write path and lease
+session in the real web UI against a shared home), and everything M15/M17 left for later: real
+network/gossip transports, threshold/quorum certificates, membership revocation/rotation,
+root/line recovery ceremonies, fork/resolve events, interpreter provenance and local-model
+bearers — the journal, presets, projections, write path, lease and the Stage 1 lab content/
+key-recovery mechanics
 are proven at module level, and M13 names the exact remaining blockers per migration stage.
 
 ---
@@ -1315,6 +1408,12 @@ go test ./internal/journal -run TestListSessions -v
 go test ./internal/doctor -v
 go test ./cmd/lin -run 'TestDoctor' -v
 go test ./cmd/lin -run TestDoctorCLILiveCopy -v
+
+# M17 Stage 1: content replication, failover, forks and key recovery (offline, temp dirs only)
+go test ./internal/node -run 'TestContent|TestKey|TestMemorySnapshot' -v
+go test ./cmd/lin -run 'TestNodeCLIContent|TestNodeCLIKey|TestNodeCLIUsage' -v
+powershell -File ..\m17\run-m17-drill.ps1          # full drills + DSH reader/UI + M4 web drill
+powershell -File ..\m17\run-m17-drill.ps1 -Only failover -SkipWeb -SkipDshHarness
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -1395,6 +1494,19 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   state backfill, a created session pinning the UI rows exactly once across a resume, and an
   M1/M2-shaped log gaining its UI rows + title on resume. The session-controller-seam check
   lives in [`tools/m3/`](../m3/README.md) and runs in the M3 acceptance script.
+- **M17 Stage 1 (`internal/node/content_test.go`, `keyshare.go`, `cmd/lin/node_content_test.go`,
+  `tools/m17/`):** X25519 key derivation and pairwise key-wrap/AEAD binding; encrypted bundle
+  round trip with no plaintext/seed in the transport; consistent memory snapshot (deterministic
+  `VACUUM INTO`, restored DB integrity and memory search); checkpoint→bundle→manifest→file→
+  journal verification; source-home, restored-home and tampered-home verify; `--no-workspace`;
+  no-silent-overwrite restore with backup and empty-target restore; tampered/missing bundle and
+  corrupt-cache refusal; transport repair/mirroring; fork preservation of both bundles with
+  explicit branch restore and blocked writes; legacy encryption-key-less line refusal; Shamir
+  reconstruction/tamper/mixed-node checks; node-key loss, restore, one-time own-log adoption,
+  epoch-2 continuation and content decryption through the recovered key; CLI failover with
+  three resumed turns and a replayed continuation request; safety/exit-code matrix. The
+  `tools/m17` script additionally drives the shipped DSH reader/UI and M4 web drill on the
+  restored home (full run: 121 checks passed, 0 failed).
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -1404,9 +1516,10 @@ root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\session
 
 ```text
 tools/lin/
-  cmd/lin/                     CLI: journal commands, chat command, doctor command, exit codes,
-                               reports
-  cmd/linmock/                 offline loopback Messages endpoint for the M2 drill (dev helper)
+  cmd/lin/                     CLI: journal, chat, tui, compact, local, doctor, node commands,
+                               exit codes, reports
+  cmd/linmock/                 offline loopback Messages endpoint for drills (dev helper;
+                               scripts: tool-then-text, memory-then-text, text-only)
   internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
                                v4 writer, Windows named-semaphore / POSIX flock lease, layout
   internal/gateway/            DeepSeek Messages wire client: request projection, SSE parser,
@@ -1428,6 +1541,10 @@ tools/lin/
                                inventory, memory copy/schema/counts, schedule/subagent/job
                                scan, tool-surface parity, anchors/profile/credentials shape,
                                local runtime/GPU, live-home/live-port fences, readiness + gates
+  internal/node/               M15/M17 distributed line: Ed25519/X25519 node identity, signed
+                               per-author logs, TTL lease/epochs, signed checkpoints, fork/fault
+                               detection, encrypted content bundles + manifest/restore/verify,
+                               content-bound sync, Shamir node-key backup/recovery
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```

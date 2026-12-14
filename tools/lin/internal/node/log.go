@@ -157,6 +157,11 @@ func VerifyAuthorLog(author string, events []*Event, def *LineDef) error {
 			if err := ValidateJournalSnapshot(&body.Journal); err != nil {
 				return journal.Dataf("%s: invalid journal snapshot: %v", position, err)
 			}
+			if body.Content != nil {
+				if err := ValidateContentRef(body.Content, &body.Journal); err != nil {
+					return journal.Dataf("%s: invalid content reference: %v", position, err)
+				}
+			}
 		default:
 			return journal.Dataf("%s: unknown event kind %q", position, event.Kind)
 		}

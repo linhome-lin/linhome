@@ -9,6 +9,7 @@
 // Usage:
 //
 //	linmock -script tool-then-text
+//	linmock -script memory-then-text
 //	linmock -script text-only
 //
 // The first line on stdout is `MOCK_URL=<base URL>`; pass that URL to
@@ -46,6 +47,23 @@ func scripted(name string) ([]mockllm.Response, error) {
 			responses = append(responses, mockllm.TextResponse(text, usage))
 		}
 		return responses, nil
+	case "memory-then-text":
+		// M17 lab fixture: write one living-memory row through the `memory`
+		// tool, then answer. Requires `lin chat --memory-write --memory-space hand`.
+		responses := []mockllm.Response{mockllm.ToolCallResponse(
+			"Remember the M17 lab marker in the living-memory store.",
+			[]mockllm.ToolCall{{
+				ID:   "call_linmock_memory_1",
+				Name: "memory",
+				Arguments: `{"action":"write","type":"fact","title":"M17 lab memory anchor",` +
+					`"content":"M17-MEMORY-MARKER-554: the lab line remembers encrypted content replication.","space":"hand"}`,
+			}},
+			usage,
+		)}
+		for index := 0; index < 8; index++ {
+			responses = append(responses, mockllm.TextResponse(text, usage))
+		}
+		return responses, nil
 	case "text-only":
 		responses := make([]mockllm.Response, 0, 8)
 		for index := 0; index < 8; index++ {
@@ -53,12 +71,12 @@ func scripted(name string) ([]mockllm.Response, error) {
 		}
 		return responses, nil
 	default:
-		return nil, fmt.Errorf("unknown -script %q (want tool-then-text or text-only)", name)
+		return nil, fmt.Errorf("unknown -script %q (want tool-then-text, memory-then-text or text-only)", name)
 	}
 }
 
 func main() {
-	script := flag.String("script", "tool-then-text", "response script: tool-then-text|text-only")
+	script := flag.String("script", "tool-then-text", "response script: tool-then-text|memory-then-text|text-only")
 	flag.Parse()
 	responses, err := scripted(*script)
 	if err != nil {

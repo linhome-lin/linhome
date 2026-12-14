@@ -42,7 +42,11 @@ import (
 // lease with epochs and failover, signed checkpoints over v4 journals, and
 // deterministic fork/fault detection; no v4 journal change (see
 // docs/DISTRIBUTED-LINE.md).
-const Version = "0.12.0"
+// 0.13.0 (M17) adds Stage 1 of the distributed line: encrypted content
+// replication bound to signed checkpoints (`lin node checkpoint --replicate`,
+// `lin node content ...`) and threshold key backup/recovery (`lin node key ...`);
+// no v4 journal change (see docs/M17-STAGE1.md).
+const Version = "0.13.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

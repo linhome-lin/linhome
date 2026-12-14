@@ -65,6 +65,11 @@ param(
     [string]$LiveSessions = '',
     # Optional pre-generated `lin chat` journal (or any v4 journal lin can read).
     [string]$LinJournal = '',
+    # Optional prepared home (for example an M17 content-restored home) copied
+    # into the throwaway temp home before the server boots. profiles/ and
+    # .credentials.yaml are never copied: the boot must create a fresh isolated
+    # profile/credential record. Requires -LinJournal.
+    [string]$PreparedHome = '',
     # Expectations for a supplied -LinJournal: the projection title, header agent
     # preset, and the model picker's provider/model/effort. The drill cannot derive
     # them from its own prompt when it did not generate the journal. Omitted values
@@ -565,6 +570,27 @@ try {
 
     # ----- copy the lin session into the isolated home ---------------------
     Step 'temp home: copy the lin session + one DSH-written control journal'
+    if ($PreparedHome) {
+        if (-not $LinJournal) { throw '-PreparedHome requires -LinJournal (the session whose journal is opened by the web drill)' }
+        $preparedFull = (Resolve-Path -LiteralPath $PreparedHome).Path
+        Check 'the supplied prepared home exists as a directory' (Test-Path -LiteralPath $preparedFull -PathType Container) $preparedFull
+        Check 'the prepared home is not the live home' (-not $preparedFull.TrimEnd('\').Equals($liveHomeFull.TrimEnd('\'), [System.StringComparison]::OrdinalIgnoreCase)) $preparedFull
+        $skipNames = @('profiles', '.credentials.yaml', '.credentials.yml', 'node.key')
+        foreach ($item in @(Get-ChildItem -LiteralPath $preparedFull -Force)) {
+            if ($skipNames -contains $item.Name) { continue }
+            $destination = Join-Path $tempHome $item.Name
+            if ($item.PSIsContainer) {
+                New-Item -ItemType Directory -Force -Path $destination | Out-Null
+                $children = @(Get-ChildItem -LiteralPath $item.FullName -Force)
+                if ($children.Count -gt 0) {
+                    Copy-Item -Path (Join-Path $item.FullName '*') -Destination $destination -Recurse -Force
+                }
+            } else {
+                Copy-Item -LiteralPath $item.FullName -Destination $destination -Force
+            }
+        }
+        Record "prepared home copied: $preparedFull -> $tempHome (profiles/credentials excluded; the boot creates a fresh isolated profile)"
+    }
     # <sessions>\<project-key>\<session-id>\session.v4.jsonl.zstd: three parents up.
     $linSourceSessions = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $linJournalSource))
     $tempSessions = Join-Path $tempHome 'sessions'

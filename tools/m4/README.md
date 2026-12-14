@@ -23,6 +23,16 @@ permission rows belong to the session (`danger-full-access` is a valid shipped p
 `workspace-write`; and the control-journal auto-pick skips a live candidate whose session id equals
 the supplied journal's id, so one session is never copied into the temp home twice.
 
+### Prepared home (M17)
+
+`-PreparedHome <dir>` copies an existing home (for example an M17 content-restored home) into the
+throwaway temp home before the server boots, excluding `profiles/`, `.credentials.yaml` and
+`node.key`; the boot still creates a fresh isolated profile/credential record. It requires
+`-LinJournal` (the restored session to open). M17 uses this to run the M4 web drill on a
+checkpoint-restored home; combine it with `-LiveHome`/`-LiveSessions` pointed at empty temp
+directories and a lab `-ControlJournal` to avoid reading the live home at all (the 5363 check is
+then a read-only listener query only). See [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md) §4.3.
+
 ## Run
 
 Prerequisites: Go 1.27+ (to build the existing `lin` writer), Node 24+ (`C:\Linhome\runtime\node.exe`),
@@ -49,6 +59,7 @@ mock/server logs) plus `session-list.json`. The run prints `EVIDENCE_FILE=...` l
 | `-DshApp` / `-NodePath` | `C:\Linhome\app` / `C:\Linhome\runtime\node.exe` | installed tree / runtime |
 | `-LiveHome` / `-LiveSessions` | `C:\Linhome\home` / `<LiveHome>\sessions` | live tree, read-only |
 | `-LinJournal` | *(generate)* | reuse a `lin` journal instead of a fresh loopback-mock turn |
+| `-PreparedHome` | *(none)* | copy a prepared home into the throwaway home before boot (profiles/credentials excluded); requires `-LinJournal` |
 | `-ExpectedTitle` | *(prompt-derived)* | projection title to require with `-LinJournal`; empty = presence-only check |
 | `-ExpectedAgentPreset` | `standard` for a generated session | header agentPreset to require |
 | `-ExpectedProvider` / `-ExpectedModel` / `-ExpectedEffort` | `deepseek-official` / `deepseek-flash` / `high` for a generated session | model picker projection to require |

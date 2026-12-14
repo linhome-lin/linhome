@@ -79,6 +79,7 @@ func validateGenesisEvent(event *Event) (*LineDef, error) {
 	}
 	nodeByID := make(map[string]NodeRecord, len(body.Nodes))
 	pubKeys := make(map[string]ed25519.PublicKey, len(body.Nodes))
+	encKeysSeen := make(map[string]string, len(body.Nodes))
 	for index, recorded := range body.Nodes {
 		if strings.TrimSpace(recorded.ID) == "" || strings.TrimSpace(recorded.Name) == "" {
 			return nil, journal.Dataf("genesis node %d is missing an id or name", index+1)
@@ -92,6 +93,15 @@ func validateGenesisEvent(event *Event) (*LineDef, error) {
 		}
 		if _, duplicate := nodeByID[recorded.ID]; duplicate {
 			return nil, journal.Dataf("genesis lists node %s more than once", recorded.ID)
+		}
+		if recorded.EncPublicKey != "" {
+			if _, err := parseEncPublicKey(recorded.EncPublicKey); err != nil {
+				return nil, journal.Dataf("genesis node %s: %v", recorded.ID, err)
+			}
+			if other, duplicate := encKeysSeen[recorded.EncPublicKey]; duplicate {
+				return nil, journal.Dataf("genesis nodes %s and %s share one encryption public key", other, recorded.ID)
+			}
+			encKeysSeen[recorded.EncPublicKey] = recorded.ID
 		}
 		nodeByID[recorded.ID] = recorded
 		pubKeys[recorded.ID] = publicKey
@@ -581,6 +591,7 @@ func BuildState(def *LineDef, logs map[string][]*Event, now int64) *State {
 				Epoch:         checkpoint.body.Epoch,
 				Ts:            checkpoint.event.Ts,
 				JournalDigest: checkpoint.body.Journal.Digest,
+				Content:       checkpoint.body.Content,
 			})
 		}
 		sort.Slice(branches, func(left, right int) bool { return branches[left].Event < branches[right].Event })
@@ -642,6 +653,7 @@ func BuildState(def *LineDef, logs map[string][]*Event, now int64) *State {
 			JournalEvents: checkpoint.body.Journal.TotalEvents,
 			Note:          checkpoint.body.Note,
 			Journal:       &journalCopy,
+			Content:       checkpoint.body.Content,
 		})
 	}
 	sort.Slice(heads, func(left, right int) bool {
