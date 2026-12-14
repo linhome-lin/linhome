@@ -444,5 +444,104 @@ func TestInstallRuntimeRefusals(t *testing.T) {
 	}
 }
 
+// TestInstallRuntimeWithCUDARTCompanion pins the CUDA install shape: both the
+// llama.cpp archive and the cudart companion are extracted into the runtime
+// directory, both digests are recorded, a missing marker is repaired from the
+// cached archives, and a contradicting companion digest is refused.
+func TestInstallRuntimeWithCUDARTCompanion(t *testing.T) {
+	cache, err := NewCache(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewCache: %v", err)
+	}
+	if err := cache.EnsureDirectories(); err != nil {
+		t.Fatalf("EnsureDirectories: %v", err)
+	}
+	mainArchive := buildZip(t, map[string][]byte{
+		"llama-b13171-bin-win-cuda-12.4-x64/llama-server.exe": []byte("fake-cuda-server"),
+		"llama-b13171-bin-win-cuda-12.4-x64/ggml-cuda.dll":    []byte("fake-cuda-backend"),
+	})
+	companionArchive := buildZip(t, map[string][]byte{
+		"cublas64_12.dll":   []byte("fake-cublas"),
+		"cublasLt64_12.dll": []byte("fake-cublaslt"),
+		"cudart64_12.dll":   []byte("fake-cudart"),
+	})
+	mainZip := filepath.Join(cache.DownloadsRoot(), "test-cuda.zip")
+	companionZip := filepath.Join(cache.DownloadsRoot(), "test-cudart.zip")
+	if err := os.WriteFile(mainZip, mainArchive, 0o644); err != nil {
+		t.Fatalf("write main zip: %v", err)
+	}
+	if err := os.WriteFile(companionZip, companionArchive, 0o644); err != nil {
+		t.Fatalf("write companion zip: %v", err)
+	}
+	variant := RuntimeVariant{
+		Name: "testcuda", Tag: "b13171",
+		AssetName: "test-cuda.zip", Size: int64(len(mainArchive)), SHA256: sha256HexOf(mainArchive), Pinned: true,
+		Engine: EngineLlamaCPP, GPU: true,
+		CompanionAssetName: "test-cudart.zip", CompanionSize: int64(len(companionArchive)),
+		CompanionSHA256: sha256HexOf(companionArchive), CompanionMarker: "cublasLt64_12.dll",
+	}
+	install, err := InstallRuntime(context.Background(), variant, InstallOptions{Cache: cache})
+	if err != nil {
+		t.Fatalf("InstallRuntime(cuda): %v", err)
+	}
+	root := cache.RuntimeDir("b13171", variant.Name)
+	if install.Status != "INSTALLED" {
+		t.Fatalf("install status = %q, want INSTALLED", install.Status)
+	}
+	for _, name := range []string{ServerExecutableName, "ggml-cuda.dll", "cublasLt64_12.dll", "cublas64_12.dll", "cudart64_12.dll"} {
+		if !isFile(filepath.Join(root, name)) {
+			t.Errorf("runtime directory is missing %s after install", name)
+		}
+	}
+	if install.ZipSHA256 != variant.SHA256 || install.CompanionZipSHA256 != variant.CompanionSHA256 {
+		t.Errorf("install digests = (%q, %q)", install.ZipSHA256, install.CompanionZipSHA256)
+	}
+	if install.CompanionAsset != "test-cudart.zip" || install.CompanionZipBytes != int64(len(companionArchive)) {
+		t.Errorf("install companion = (%q, %d)", install.CompanionAsset, install.CompanionZipBytes)
+	}
+	record := readRuntimeRecord(cache.RuntimeRecordPath("b13171", variant.Name))
+	if record == nil || record.ZipSHA256 != variant.SHA256 || record.CompanionZipSHA256 != variant.CompanionSHA256 {
+		t.Fatalf("runtime record = %+v", record)
+	}
+	if record.CompanionAsset != "test-cudart.zip" || record.CompanionURL == "" {
+		t.Errorf("runtime record companion metadata = %+v", record)
+	}
+
+	// Second install with both archives and marker present: PRESENT.
+	again, err := InstallRuntime(context.Background(), variant, InstallOptions{Cache: cache})
+	if err != nil {
+		t.Fatalf("InstallRuntime(present): %v", err)
+	}
+	if again.Status != "PRESENT" || again.CompanionZipSHA256 != variant.CompanionSHA256 {
+		t.Errorf("second install = %+v, want PRESENT with the recorded companion digest", again)
+	}
+
+	// Remove the companion marker: the next install repairs it from the cached
+	// archives without a network read and reports INSTALLED.
+	if err := os.Remove(filepath.Join(root, "cublasLt64_12.dll")); err != nil {
+		t.Fatalf("remove companion marker: %v", err)
+	}
+	repaired, err := InstallRuntime(context.Background(), variant, InstallOptions{Cache: cache})
+	if err != nil {
+		t.Fatalf("InstallRuntime(repair): %v", err)
+	}
+	if repaired.Status != "INSTALLED" || !isFile(filepath.Join(root, "cublasLt64_12.dll")) {
+		t.Errorf("repair install = %+v, marker present=%t", repaired, isFile(filepath.Join(root, "cublasLt64_12.dll")))
+	}
+
+	// A record whose cudart digest contradicts the pinned companion is refused.
+	written := readRuntimeRecord(cache.RuntimeRecordPath("b13171", variant.Name))
+	if written == nil {
+		t.Fatalf("runtime record missing after install")
+	}
+	written.CompanionZipSHA256 = strings.Repeat("0", 64)
+	if writeErr := writeJSONFile(cache.RuntimeRecordPath("b13171", variant.Name), written); writeErr != nil {
+		t.Fatalf("write runtime record: %v", writeErr)
+	}
+	if _, err := InstallRuntime(context.Background(), variant, InstallOptions{Cache: cache}); err == nil || !isDataError(err) {
+		t.Fatalf("InstallRuntime(companion record mismatch) error = %v, want data error", err)
+	}
+}
+
 // isDataError reports whether err is classified as a verification/data error.
 func isDataError(err error) bool { return journal.IsData(err) }

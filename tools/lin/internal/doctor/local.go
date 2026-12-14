@@ -76,7 +76,7 @@ func inspectLocalRuntime(opts Options, liveHomes []string) LocalRuntimeInventory
 			Asset:   variant.AssetName,
 			Pinned:  variant.Pinned,
 		}
-		if exe, exeErr := os.Stat(cache.ServerExe(local.ReleaseTag, variant.Name)); exeErr == nil && exe.Mode().IsRegular() {
+		if exe, exeErr := os.Stat(cache.ServerExe(variant.ResolveTag(""), variant.Name)); exeErr == nil && exe.Mode().IsRegular() {
 			entry.Installed = true
 			entry.Status = "INSTALLED"
 		} else {

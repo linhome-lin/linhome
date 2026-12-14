@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -269,6 +270,435 @@ func TestLocalCheckCLIRefusals(t *testing.T) {
 		if code != exitUsage {
 			t.Fatalf("%v: code=%d, want %d (stderr %q)", arguments, code, exitUsage, stderr)
 		}
+	}
+}
+
+// TestLocalCheckVariantCudaCLI pins the CUDA preflight CLI wiring offline: the
+// alias resolves to cuda-12.4, -ngl defaults to 99, the GPU rows are reported,
+// and on a host without nvidia-smi the GPU checks are clean WARNs (exit 0).
+func TestLocalCheckVariantCudaCLI(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "check", "--json", "--phase", "start", "--variant", "cuda")
+	if code != exitOK {
+		t.Fatalf("local check --variant cuda: code=%d stderr=%q", code, stderr)
+	}
+	type cudaCheckJSON struct {
+		Result    string `json:"result"`
+		ExitCode  int    `json:"exitCode"`
+		Preflight struct {
+			RuntimeVariant string `json:"runtimeVariant"`
+			GPULayers      int    `json:"gpuLayers"`
+			GPU            *struct {
+				Detected bool `json:"detected"`
+			} `json:"gpu"`
+			Checks []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+				Detail string `json:"detail"`
+			} `json:"checks"`
+		} `json:"preflight"`
+	}
+	var output cudaCheckJSON
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("check JSON: %v\n%s", err, stdout)
+	}
+	if output.Result != "OK" || output.ExitCode != 0 || output.Preflight.RuntimeVariant != "cuda-12.4" || output.Preflight.GPULayers != 99 {
+		t.Fatalf("cuda check = %+v", output)
+	}
+	statuses := map[string]string{}
+	details := map[string]string{}
+	for _, check := range output.Preflight.Checks {
+		statuses[check.Name] = check.Status
+		details[check.Name] = check.Detail
+	}
+	for _, name := range []string{"gpu_probe", "gpu_compatibility", "gpu_vram_floor", "ram_floor"} {
+		if _, present := statuses[name]; !present {
+			t.Errorf("cuda check report is missing %q: %v", name, statuses)
+		}
+	}
+	if _, lookErr := exec.LookPath("nvidia-smi"); lookErr != nil {
+		// This host has no NVIDIA driver: the GPU rows must be clean WARNs and no
+		// cache root may be created.
+		for _, name := range []string{"gpu_probe", "gpu_compatibility", "gpu_vram_floor"} {
+			if statuses[name] != "WARN" {
+				t.Errorf("%s on a no-GPU host = %s (%s), want WARN", name, statuses[name], details[name])
+			}
+		}
+		if !strings.Contains(details["gpu_probe"], "no NVIDIA GPU detected") {
+			t.Errorf("gpu_probe detail = %q", details["gpu_probe"])
+		}
+		if !strings.Contains(details["ram_floor"], "no NVIDIA GPU detected") || !strings.Contains(details["ram_floor"], "KV at context 8192") {
+			t.Errorf("no-GPU ram_floor detail = %q", details["ram_floor"])
+		}
+		if output.Preflight.GPU != nil && output.Preflight.GPU.Detected {
+			t.Error("gpu probe reported a GPU without nvidia-smi")
+		}
+	} else {
+		t.Logf("nvidia-smi is present on this host; GPU row statuses: probe=%s compat=%s vram=%s",
+			statuses["gpu_probe"], statuses["gpu_compatibility"], statuses["gpu_vram_floor"])
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("local check --variant cuda created the cache root; it must be read-only")
+	}
+
+	// Explicit --gpu-layers overrides the CUDA default.
+	output = cudaCheckJSON{}
+	code, stdout, stderr = localCLI(t, cacheRoot, "local", "check", "--json", "--phase", "start", "--variant", "cuda", "--gpu-layers", "14")
+	if code != exitOK {
+		t.Fatalf("local check --variant cuda --gpu-layers 14: code=%d stderr=%q", code, stderr)
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("check JSON (gpu-layers): %v\n%s", err, stdout)
+	}
+	if output.Preflight.GPULayers != 14 {
+		t.Errorf("explicit gpu-layers = %d, want 14", output.Preflight.GPULayers)
+	}
+
+	// --gpu-layers 0 is CPU-resident: the VRAM row must pass with a zero floor.
+	output = cudaCheckJSON{}
+	code, stdout, _ = localCLI(t, cacheRoot, "local", "check", "--json", "--phase", "start", "--variant", "cuda", "--gpu-layers", "0")
+	if code != exitOK {
+		t.Fatalf("local check --variant cuda --gpu-layers 0: code=%d", code)
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("check JSON (gpu-layers 0): %v\n%s", err, stdout)
+	}
+	if output.Preflight.GPULayers != 0 {
+		t.Errorf("explicit gpu-layers 0 = %d", output.Preflight.GPULayers)
+	}
+	for _, check := range output.Preflight.Checks {
+		if check.Name == "gpu_vram_floor" && (check.Status != "PASS" || !strings.Contains(check.Detail, "gpu-layers 0")) {
+			t.Errorf("gpu-layers 0 VRAM check = %+v, want PASS with a zero floor", check)
+		}
+	}
+
+	// A negative -ngl is a usage error.
+	code, _, stderr = localCLI(t, cacheRoot, "local", "check", "--variant", "cuda", "--gpu-layers", "-1")
+	if code != exitUsage {
+		t.Errorf("negative gpu-layers: code=%d, want %d (stderr %q)", code, exitUsage, stderr)
+	}
+}
+
+// TestLocalStartDryRunCudaCLI pins the CUDA and PrismML-fork launch plans: the
+// default -ngl 99, the resolved variant tag, and the fork install directory.
+func TestLocalStartDryRunCudaCLI(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	type dryRunOutput struct {
+		DryRun struct {
+			Plan struct {
+				RuntimeVariant string   `json:"runtimeVariant"`
+				RuntimeTag     string   `json:"runtimeTag"`
+				ServerExe      string   `json:"serverExe"`
+				GPULayers      int      `json:"gpuLayers"`
+				Args           []string `json:"argv"`
+			} `json:"plan"`
+			Preflight struct {
+				Phase  string `json:"phase"`
+				Checks []struct {
+					Name   string `json:"name"`
+					Status string `json:"status"`
+				} `json:"checks"`
+			} `json:"preflight"`
+		} `json:"dryRun"`
+	}
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "start", "--dry-run", "--json", "--variant", "cuda", "--model", "qwen2.5-7b")
+	if code != exitOK {
+		t.Fatalf("start --dry-run --variant cuda: code=%d stderr=%q", code, stderr)
+	}
+	var output dryRunOutput
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("start dry-run JSON: %v\n%s", err, stdout)
+	}
+	plan := output.DryRun.Plan
+	if plan.RuntimeVariant != "cuda-12.4" || plan.RuntimeTag != local.ReleaseTag {
+		t.Errorf("plan variant/tag = (%q, %q), want (cuda-12.4, %s)", plan.RuntimeVariant, plan.RuntimeTag, local.ReleaseTag)
+	}
+	if plan.GPULayers != 99 {
+		t.Errorf("plan gpuLayers = %d, want 99", plan.GPULayers)
+	}
+	if !containsArg(plan.Args, "-ngl") || !containsArg(plan.Args, "99") {
+		t.Errorf("plan argv = %v, want -ngl 99", plan.Args)
+	}
+	if !strings.Contains(plan.ServerExe, filepath.Join("runtime", "b13171-cuda-12.4", "llama-server.exe")) {
+		t.Errorf("plan server = %q, want the b13171-cuda-12.4 runtime", plan.ServerExe)
+	}
+	if output.DryRun.Preflight.Phase != "start" || len(output.DryRun.Preflight.Checks) < 10 {
+		t.Errorf("start dry-run preflight = %+v", output.DryRun.Preflight)
+	}
+	foundGPU := false
+	for _, check := range output.DryRun.Preflight.Checks {
+		if check.Name == "gpu_probe" {
+			foundGPU = true
+		}
+	}
+	if !foundGPU {
+		t.Error("start --variant cuda preflight has no gpu_probe row")
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("a CUDA dry run wrote the cache root")
+	}
+
+	// Explicit --gpu-layers 14 must flow into the argv.
+	code, stdout, stderr = localCLI(t, cacheRoot, "local", "start", "--dry-run", "--json", "--variant", "cuda", "--model", "qwen2.5-7b", "--gpu-layers", "14")
+	if code != exitOK {
+		t.Fatalf("start --dry-run --gpu-layers 14: code=%d stderr=%q", code, stderr)
+	}
+	output = dryRunOutput{}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("start dry-run JSON (gpu-layers): %v\n%s", err, stdout)
+	}
+	if output.DryRun.Plan.GPULayers != 14 || !containsArg(output.DryRun.Plan.Args, "14") {
+		t.Errorf("explicit partial offload plan = %+v", output.DryRun.Plan)
+	}
+
+	// Fork ternary dry run: fork tag, fork runtime directory, fork engine pair.
+	code, stdout, stderr = localCLI(t, cacheRoot, "local", "start", "--dry-run", "--json", "--model", "ternary-bonsai-2-27b", "--variant", "prism-cuda")
+	if code != exitOK {
+		t.Fatalf("start --dry-run --variant prism-cuda: code=%d stderr=%q", code, stderr)
+	}
+	output = dryRunOutput{}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("fork start dry-run JSON: %v\n%s", err, stdout)
+	}
+	plan = output.DryRun.Plan
+	if plan.RuntimeVariant != "prism-cuda-12.4" || plan.RuntimeTag != local.PrismReleaseTag {
+		t.Errorf("fork plan variant/tag = (%q, %q), want (prism-cuda-12.4, %s)", plan.RuntimeVariant, plan.RuntimeTag, local.PrismReleaseTag)
+	}
+	if plan.GPULayers != 99 || !containsArg(plan.Args, "99") {
+		t.Errorf("fork plan gpu layers = %d argv=%v, want 99", plan.GPULayers, plan.Args)
+	}
+	if !strings.Contains(plan.ServerExe, filepath.Join("runtime", local.PrismReleaseTag+"-prism-cuda-12.4", "llama-server.exe")) {
+		t.Errorf("fork plan server = %q, want the fork runtime directory", plan.ServerExe)
+	}
+	statuses := map[string]string{}
+	for _, check := range output.DryRun.Preflight.Checks {
+		statuses[check.Name] = check.Status
+	}
+	for _, name := range []string{"engine_family", "engine_version", "quantization_format"} {
+		if statuses[name] != "PASS" {
+			t.Errorf("fork ternary %s = %q, want PASS", name, statuses[name])
+		}
+	}
+}
+
+// TestLocalFetchRuntimeCudaDryRunCLI pins that a CUDA runtime fetch plans both
+// the llama.cpp zip and the cudart companion, with the right URLs/tags, and
+// counts both archives in the fetch disk requirement.
+func TestLocalFetchRuntimeCudaDryRunCLI(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	smoke, _ := local.LookupModel("smoke")
+	cuda, _ := local.LookupRuntimeVariant("cuda")
+	type fetchOutput struct {
+		Model struct {
+			Status    string `json:"status"`
+			Preflight struct {
+				Checks []struct {
+					Name          string `json:"name"`
+					Status        string `json:"status"`
+					RequiredBytes int64  `json:"requiredBytes"`
+				} `json:"checks"`
+			} `json:"preflight"`
+		} `json:"model"`
+		Runtime struct {
+			ReleaseTag         string `json:"releaseTag"`
+			Variant            string `json:"variant"`
+			Asset              string `json:"asset"`
+			URL                string `json:"url"`
+			CompanionAsset     string `json:"companionAsset"`
+			CompanionURL       string `json:"companionUrl"`
+			CompanionZipSHA256 string `json:"companionZipSha256"`
+			ZipSHA256          string `json:"zipSha256"`
+			Status             string `json:"status"`
+		} `json:"runtime"`
+	}
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "fetch", "--runtime", "--variant", "cuda", "--dry-run", "--json", "--model", "smoke")
+	if code != exitOK {
+		t.Fatalf("fetch --runtime --variant cuda --dry-run: code=%d stderr=%q", code, stderr)
+	}
+	var output fetchOutput
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("fetch dry-run JSON: %v\n%s", err, stdout)
+	}
+	runtime := output.Runtime
+	if runtime.ReleaseTag != local.ReleaseTag || runtime.Variant != "cuda-12.4" || runtime.Status != "DRY-RUN" {
+		t.Errorf("runtime plan = %+v", runtime)
+	}
+	if runtime.Asset != "llama-b13171-bin-win-cuda-12.4-x64.zip" || !strings.Contains(runtime.URL, "/releases/download/b13171/llama-b13171-bin-win-cuda-12.4-x64.zip") {
+		t.Errorf("runtime main asset = (%q, %q)", runtime.Asset, runtime.URL)
+	}
+	if runtime.CompanionAsset != "cudart-llama-bin-win-cuda-12.4-x64.zip" || !strings.Contains(runtime.CompanionURL, "/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip") {
+		t.Errorf("runtime companion = (%q, %q)", runtime.CompanionAsset, runtime.CompanionURL)
+	}
+	if runtime.CompanionURL == "" || runtime.ZipSHA256 != "" || runtime.CompanionZipSHA256 != "" {
+		t.Errorf("dry-run runtime digests = (%q, %q), want empty (nothing downloaded)", runtime.ZipSHA256, runtime.CompanionZipSHA256)
+	}
+	var disk struct {
+		Name          string
+		Status        string
+		RequiredBytes int64
+	}
+	for _, check := range output.Model.Preflight.Checks {
+		if check.Name == "disk_space" {
+			disk.Name, disk.Status, disk.RequiredBytes = check.Name, check.Status, check.RequiredBytes
+		}
+	}
+	wantDisk := smoke.Size + cuda.Size + cuda.CompanionSize + local.DiskSafetyMarginBytes
+	if disk.Status != "PASS" || disk.RequiredBytes != wantDisk {
+		t.Errorf("fetch disk_space = %+v, want PASS with %d (model + CUDA zip + cudart zip + margin)", disk, wantDisk)
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("a fetch dry run wrote the cache root")
+	}
+
+	// Fork runtime dry run: fork repo/tag and the same cudart naming.
+	code, stdout, stderr = localCLI(t, cacheRoot, "local", "fetch", "--runtime", "--variant", "prism-cuda", "--dry-run", "--json", "--model", "smoke")
+	if code != exitOK {
+		t.Fatalf("fetch --runtime --variant prism-cuda --dry-run: code=%d stderr=%q", code, stderr)
+	}
+	output = fetchOutput{}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("fork fetch dry-run JSON: %v\n%s", err, stdout)
+	}
+	runtime = output.Runtime
+	if runtime.ReleaseTag != local.PrismReleaseTag || runtime.Variant != "prism-cuda-12.4" {
+		t.Errorf("fork runtime plan = %+v", runtime)
+	}
+	if !strings.Contains(runtime.URL, "PrismML-Eng/llama.cpp/releases/download/"+local.PrismReleaseTag+"/llama-"+local.PrismReleaseTag+"-bin-win-cuda-12.4-x64.zip") {
+		t.Errorf("fork runtime URL = %q", runtime.URL)
+	}
+	if !strings.Contains(runtime.CompanionURL, "PrismML-Eng/llama.cpp/releases/download/"+local.PrismReleaseTag+"/cudart-llama-bin-win-cuda-12.4-x64.zip") {
+		t.Errorf("fork companion URL = %q", runtime.CompanionURL)
+	}
+}
+
+// TestLocalCheckForkTernaryCLI pins the fork-only ternary pairing through the
+// CLI: prism-cuda/prism-cpu accept PTQ1_0, stock cpu/cuda refuse it with exit 3.
+func TestLocalCheckForkTernaryCLI(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "check", "--json", "--phase", "start", "--model", "ternary-bonsai-2-27b", "--variant", "prism-cuda")
+	if code != exitOK {
+		t.Fatalf("ternary --variant prism-cuda: code=%d stderr=%q\n%s", code, stderr, stdout)
+	}
+	var output localPreflightJSON
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("fork ternary JSON: %v\n%s", err, stdout)
+	}
+	statuses := map[string]string{}
+	for _, check := range output.Preflight.Checks {
+		statuses[check.Name] = check.Status
+	}
+	for _, name := range []string{"engine_family", "engine_version", "quantization_format"} {
+		if statuses[name] != "PASS" {
+			t.Errorf("fork ternary %s = %q, want PASS", name, statuses[name])
+		}
+	}
+	if output.Result != "OK" {
+		t.Errorf("fork ternary result = %q", output.Result)
+	}
+
+	// Stock CPU build: engine family and quantization are both refused (exit 3).
+	code, stdout, _ = localCLI(t, cacheRoot, "local", "check", "--json", "--phase", "start", "--model", "ternary-bonsai-2-27b", "--variant", "cpu")
+	if code != exitVerification {
+		t.Fatalf("ternary --variant cpu: code=%d, want %d\n%s", code, exitVerification, stdout)
+	}
+	output = localPreflightJSON{}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("stock ternary JSON: %v\n%s", err, stdout)
+	}
+	statuses = map[string]string{}
+	for _, check := range output.Preflight.Checks {
+		statuses[check.Name] = check.Status
+	}
+	if statuses["engine_family"] != "FAIL" || statuses["quantization_format"] != "FAIL" {
+		t.Errorf("stock ternary statuses = %v, want engine_family and quantization_format FAIL", statuses)
+	}
+
+	// Prism CPU fork: the ternary pairing passes without a GPU.
+	code, stdout, stderr = localCLI(t, cacheRoot, "local", "check", "--json", "--phase", "start", "--model", "ternary-bonsai-2-27b", "--variant", "prism-cpu")
+	if code != exitOK {
+		t.Fatalf("ternary --variant prism-cpu: code=%d stderr=%q\n%s", code, stderr, stdout)
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("local check wrote the cache root")
+	}
+}
+
+// TestLocalListCudaAndPresetsCLI pins the M16 registry visibility: GPU presets
+// with their sourced geometry and the pinned CUDA/fork runtime variants.
+func TestLocalListCudaAndPresetsCLI(t *testing.T) {
+	cacheRoot := filepath.Join(t.TempDir(), "cache")
+	code, stdout, stderr := localCLI(t, cacheRoot, "local", "list", "--json")
+	if code != exitOK {
+		t.Fatalf("local list: code=%d stderr=%q", code, stderr)
+	}
+	var output struct {
+		Models []struct {
+			Name           string `json:"name"`
+			Engine         string `json:"engine"`
+			KVLayers       int    `json:"kvLayers"`
+			Layers         int    `json:"layers"`
+			GeometrySource string `json:"geometrySource"`
+			KVEstimated    bool   `json:"kvEstimated"`
+		} `json:"models"`
+		Runtimes []struct {
+			Variant        string   `json:"variant"`
+			Tag            string   `json:"tag"`
+			Pinned         bool     `json:"pinned"`
+			GPU            bool     `json:"gpu"`
+			CompanionAsset string   `json:"companionAsset"`
+			Formats        []string `json:"supportedFormats"`
+		} `json:"runtimes"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &output); err != nil {
+		t.Fatalf("list JSON: %v\n%s", err, stdout)
+	}
+	models := map[string]int{}
+	for index, model := range output.Models {
+		models[model.Name] = index
+	}
+	for _, name := range []string{"qwen2.5-7b-q5", "qwen2.5-14b", "mistral-small-3.2-24b", "qwen3-30b-a3b", "llama-3.3-70b", "llama-3.3-70b-q5", "ternary-bonsai-2-27b", "ternary-bonsai-2-27b-q2"} {
+		if _, present := models[name]; !present {
+			t.Errorf("local list is missing GPU preset %q", name)
+		}
+	}
+	for _, model := range output.Models {
+		if model.Name == "ternary-bonsai-2-27b" {
+			if model.Engine != local.EnginePrismMLLlamaCPP || model.KVLayers != 16 || model.Layers != 64 || model.GeometrySource != local.GeometryFromGGUF || model.KVEstimated {
+				t.Errorf("ternary list entry = %+v", model)
+			}
+		}
+	}
+	runtimes := map[string]struct {
+		Tag            string
+		Pinned         bool
+		GPU            bool
+		CompanionAsset string
+		Formats        []string
+	}{}
+	for _, runtime := range output.Runtimes {
+		runtimes[runtime.Variant] = struct {
+			Tag            string
+			Pinned         bool
+			GPU            bool
+			CompanionAsset string
+			Formats        []string
+		}{runtime.Tag, runtime.Pinned, runtime.GPU, runtime.CompanionAsset, runtime.Formats}
+	}
+	for _, name := range []string{"cpu", "cuda-12.4", "cuda-13.5", "prism-cpu", "prism-cuda-12.4"} {
+		if _, present := runtimes[name]; !present {
+			t.Errorf("local list is missing runtime variant %q", name)
+		}
+	}
+	cuda := runtimes["cuda-12.4"]
+	if !cuda.Pinned || !cuda.GPU || cuda.Tag != local.ReleaseTag || cuda.CompanionAsset != "cudart-llama-bin-win-cuda-12.4-x64.zip" {
+		t.Errorf("cuda-12.4 list entry = %+v", cuda)
+	}
+	prism := runtimes["prism-cuda-12.4"]
+	if !prism.Pinned || !prism.GPU || prism.Tag != local.PrismReleaseTag || prism.CompanionAsset != "cudart-llama-bin-win-cuda-12.4-x64.zip" {
+		t.Errorf("prism-cuda-12.4 list entry = %+v", prism)
+	}
+	if _, err := os.Stat(cacheRoot); !os.IsNotExist(err) {
+		t.Fatal("local list wrote the cache root")
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/local"
 	"github.com/linhome/lin/internal/memory"
 )
 
@@ -964,4 +965,51 @@ func TestReportMarkdownContainsFailuresAndProvenance(t *testing.T) {
 		t.Errorf("report JSON is not valid")
 	}
 	_ = time.Now
+}
+
+// TestResolveLocalRuntime pins the bench local-runtime wiring offline: the CPU
+// default, the CUDA -ngl default (99), explicit overrides, the fork tag and
+// variant, and the usage errors. No sidecar is started.
+func TestResolveLocalRuntime(t *testing.T) {
+	cases := []struct {
+		name       string
+		opts       Options
+		wantName   string
+		wantTag    string
+		wantLayers int
+	}{
+		{"cpu default", Options{}, "cpu", local.ReleaseTag, 0},
+		{"cuda alias defaults to 99", Options{Variant: "cuda"}, "cuda-12.4", local.ReleaseTag, 99},
+		{"cuda 13.5 defaults to 99", Options{Variant: "cuda-13.5"}, "cuda-13.5", local.ReleaseTag, 99},
+		{"explicit 0 stays CPU-resident", Options{Variant: "cuda-12.4", GPULayers: 0, GPULayersSet: true}, "cuda-12.4", local.ReleaseTag, 0},
+		{"explicit partial offload", Options{Variant: "cuda", GPULayers: 20, GPULayersSet: true}, "cuda-12.4", local.ReleaseTag, 20},
+		{"prism fork tag", Options{Variant: "prism-cuda"}, "prism-cuda-12.4", local.PrismReleaseTag, 99},
+		{"prism cpu fork", Options{Variant: "prism-cpu"}, "prism-cpu", local.PrismReleaseTag, 0},
+	}
+	for _, testCase := range cases {
+		variant, gpuLayers, err := resolveLocalRuntime(testCase.opts)
+		if err != nil {
+			t.Fatalf("%s: resolveLocalRuntime: %v", testCase.name, err)
+		}
+		if variant.Name != testCase.wantName {
+			t.Errorf("%s: variant = %q, want %q", testCase.name, variant.Name, testCase.wantName)
+		}
+		if got := variant.ResolveTag(""); got != testCase.wantTag {
+			t.Errorf("%s: tag = %q, want %q", testCase.name, got, testCase.wantTag)
+		}
+		if gpuLayers != testCase.wantLayers {
+			t.Errorf("%s: gpuLayers = %d, want %d", testCase.name, gpuLayers, testCase.wantLayers)
+		}
+	}
+
+	if _, _, err := resolveLocalRuntime(Options{Variant: "bogus"}); err == nil || !strings.Contains(err.Error(), "unknown runtime variant") {
+		t.Errorf("unknown variant error = %v, want usage error naming known variants", err)
+	}
+	if _, _, err := resolveLocalRuntime(Options{Variant: "cuda", GPULayers: -1, GPULayersSet: true}); err == nil || !IsUsage(err) {
+		t.Errorf("negative gpu-layers error = %v, want bench usage error", err)
+	}
+	// --gpu-layers 0 with --mock is a local-only flag even though its value is 0.
+	if _, err := resolveMode(Options{Mock: true, GPULayersSet: true}); err == nil || !IsUsage(err) {
+		t.Errorf("mock with --gpu-layers 0 error = %v, want usage error", err)
+	}
 }

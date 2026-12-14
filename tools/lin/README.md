@@ -1,11 +1,12 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M14 brain parity bench)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M14 brain parity bench, M16 GPU readiness)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
 the local window, the M12 local-runtime preflight/compatibility checks, the M13
-migration-readiness doctor and the M14 Brain Parity Benchmark on branch `lin/m14-bench`
+migration-readiness doctor, the M14 Brain Parity Benchmark and the M16 GPU-readiness block
+(pinned CUDA runtimes, GPU presets, GPU/VRAM preflight) on branch `lin/m16-gpu`
 (tool version `0.12.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
@@ -117,6 +118,14 @@ migration-readiness doctor and the M14 Brain Parity Benchmark on branch `lin/m14
   task set (safety 100%, core overall ≥ 80%, each core category ≥ 60%), JSON + Markdown reports
   with model/runtime provenance, time and tokens, and an offline mock oracle. Design, task
   catalog, local baseline and the gate proposal: [docs/M14-BENCH.md](../../docs/M14-BENCH.md).
+- **M16 — GPU readiness.** Pinned Windows CUDA 12.4/13.5 runtimes (plus cudart companion DLLs and
+  pinned PrismML fork CPU/CUDA builds), eight GPU-tier presets (7B Q4/Q5, 14B Q4, 24B Q4,
+  30B-A3B MoE Q4, 70B Q4/Q5, ternary 27B PTQ1_0 and a stock-compatible Q2_0 fallback), and a
+  read-only GPU preflight (`lin local check --variant cuda`): nvidia-smi/WMI/proc probe, driver
+  floor, compute-capability range, free-VRAM floor with exact shortfall, partial-offload
+  arithmetic, and no-GPU WARN with the CPU path unchanged. `--gpu-layers` defaults to 99 for CUDA
+  variants; `lin local check`/`start`/`bench` accept `--variant cuda` and `--gpu-layers`. Runbooks,
+  projections, M14 rerun procedure and rollback: [docs/GPU-READINESS.md](../../docs/GPU-READINESS.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -892,10 +901,11 @@ lin local check --model smoke --port 8080 --ctx 16384
 - **Exit codes:** unchanged local codes; 0 pass (warnings allowed), 1 runtime/environment
   (RAM/disk/port), 2 usage (e.g. `-c` below the minimum), 3 verification/data (bad digest, wrong
   engine/version, missing pinned metadata), 4 safety refusal (live home, live port, non-loopback).
-- **Not covered yet:** CUDA driver compatibility, GPU VRAM floors (the RAM check is host memory),
-  Hugging Face reachability (preflight is offline), an actual load + smoke turn (a registry entry
-  is a selection policy, not a capability probe), chat-template capability, and a bind race between
-  the port check and launch.
+- **Not covered yet:** Hugging Face reachability (preflight is offline), an actual load + smoke
+  turn (a registry entry is a selection policy, not a capability probe), chat-template capability,
+  and a bind race between the port check and launch. (M16 adds CUDA driver and VRAM-floor checks
+  for `--variant cuda`; a real GPU is still required to verify them — see
+  [docs/GPU-READINESS.md](../../docs/GPU-READINESS.md) §11.)
 
 Local state (all under the cache root; the repository cache is gitignored):
 
@@ -940,11 +950,13 @@ Safety rules:
 - No provider request is made by `fetch`/`start`/`stop`/`status`/`test`: the only network calls are
   the pinned artifact URLs. `test --prompt` is the one explicit model call.
 
-The CUDA variant is registry data for the January GPU
-(`llama-b13171-bin-win-cuda-12.4-x64.zip`); this slice does not install or exercise CUDA and the
-preflight therefore has no CUDA driver or VRAM check (see the M12 "not covered" list above). The
-launcher already accepts `--gpu-layers`, so a CUDA install is an argv/cache change plus a VRAM
-floor once a GPU exists.
+**M16 update:** the CUDA path is no longer registry data only. `cuda-12.4` (alias `cuda`),
+`cuda-13.5`, `prism-cpu`, and `prism-cuda-12.4` are pinned and installable with their cudart
+companion; the start preflight probes the NVIDIA GPU, checks driver/compute-capability
+compatibility, and enforces the VRAM floor; `--gpu-layers` defaults to 99 for CUDA variants. See
+the [M16 section](#m16-gpu-readiness-pinned-cuda-runtimes-gpu-presets-and-vram-preflight) and
+[docs/GPU-READINESS.md](../../docs/GPU-READINESS.md). The host used for M16 has no NVIDIA GPU, so
+the real driver/VRAM/tok-s behavior remains blocked on hardware.
 
 ## M13: migration readiness (`lin doctor`)
 
@@ -978,7 +990,7 @@ Eleven checks, each with a weight and the earliest migration gate it blocks when
 | `subagents_jobs` | 2 | cutover | subagent journals, catalogs and job registrations (lin has no subagent/job engine) |
 | `schedule` | 2 | cutover | schedule store tasks: active tasks and targets (lin has no scheduler) |
 | `workspace_registry` | 1 | cutover | workspace refs vs journals on disk (missing journals are metadata-only) |
-| `local_runtime` | 2 | cutover | cache root fence, pinned models present (0.5B/1.5B/7B), runtime variants (CPU/CUDA), GPU probe, RAM, latest PID record (presence/size only; use `lin local check` for SHA/floor checks) |
+| `local_runtime` | 2 | cutover | cache root fence, pinned models present, runtime variants (CPU, CUDA 12.4/13.5, PrismML fork CPU/CUDA), GPU probe, RAM, latest PID record (presence/size only; use `lin local check` for SHA/floor checks and the VRAM floor) |
 
 **Readiness** = `round(100 × score / weight)` with PASS = full weight, WARN = half, FAIL = 0
 (total weight 23). **Gates:** shadow = no shadow FAIL; handover = no shadow/handover FAIL;
@@ -1042,7 +1054,8 @@ lin bench --local-model qwen2.5-7b --cache-root <cache> --gate # exit 1 unless t
   benchmark copy; no live session, credential, personal or medical data is read or committed.
 - **Providers.** `--mock` (loopback scripted oracle), `--local-model <name>` (starts a pinned
   `llama-server` from a verified cache; greedy `--temp 0`, `--seed 1`; no download; `--ctx`,
-  `--threads`, `--variant`, `--gpu-layers` for the GPU/ternary rerun), and a future rented
+  `--threads`, `--variant`, `--gpu-layers` for the GPU/ternary rerun — see
+  [docs/GPU-READINESS.md](../../docs/GPU-READINESS.md) §9), and a future rented
   reference via `--base-url <messages-root> --model <id> --provider-name <route> --allow-remote`
   with `DEEPSEEK_API_KEY`. **No remote API is called unless those flags are passed; M14 ran
   no remote call.**
@@ -1060,6 +1073,67 @@ lin bench --local-model qwen2.5-7b --cache-root <cache> --gate # exit 1 unless t
   Qwen2.5-1.5B 9/30 (core 8/24, safety 2/7); Qwen2.5-7B 16/30 (core 12/24, safety 5/7). See
   [docs/M14-BENCH.md](../../docs/M14-BENCH.md) §5–§6 for the scores, gaps, and what must
   improve before a local brain can own the line.
+
+## M16: GPU readiness (pinned CUDA runtimes, GPU presets, and VRAM preflight)
+
+The GPU path is provisioned before the hardware arrives: the NVIDIA card (8 GB now, 48 GB in
+January) should not require a code change. Design, runbooks and the ready-vs-blocked split live in
+[docs/GPU-READINESS.md](../../docs/GPU-READINESS.md). **No GPU was present on this host; no CUDA
+runtime or multi-GB model was downloaded; no provider was called.**
+
+```powershell
+# Preflight with the CUDA runtime: probes the GPU, checks driver/compute capability,
+# and compares free VRAM with the floor (weights + KV at -c + 1 GiB + 512 MiB margin).
+lin local check --model qwen2.5-7b --variant cuda --cache-root D:\Linhome\local-cache
+lin local check --model ternary-bonsai-2-27b --variant prism-cuda --ctx 16384
+
+# Install the pinned CUDA runtime (main zip + cudart companion) and a GPU preset.
+lin local fetch --runtime --variant cuda --cache-root D:\Linhome\local-cache
+lin local fetch --model qwen2.5-7b --cache-root D:\Linhome\local-cache
+
+# Start: CUDA variants default to -ngl 99; -c defaults to the preset hint.
+lin local start --model qwen2.5-7b --variant cuda --cache-root D:\Linhome\local-cache --ctx 8192
+lin local test --cache-root D:\Linhome\local-cache --prompt "Reply with the word OK"
+lin local stop --cache-root D:\Linhome\local-cache
+
+# Benchmark rerun (never downloads; starts an installed, verified sidecar).
+lin bench --local-model qwen2.5-7b --variant cuda --cache-root D:\Linhome\local-cache `
+  --ctx 8192 --threads 8 --run-id m16-gpu-7b-q4
+```
+
+- **Runtime variants.** `cpu` and `prism-cpu`; `cuda-12.4` (alias `cuda`) for Maxwell..Hopper
+  (compute 5.0–9.0, driver ≥ 551.61); `cuda-13.5` (alias `cuda-13`) for Turing..Blackwell
+  (compute 7.5+, R580+ driver); `prism-cuda-12.4` (alias `prism-cuda`) for the PrismML fork
+  (`prism-b12368-cefef7c`) that loads ternary `PTQ1_0`/`PQ2_0`. Every archive is pinned by size
+  and SHA-256 from the release asset tables; CUDA variants install the `cudart` companion DLLs
+  (`cublas64_*`, `cublasLt64_*`, `cudart64_*`), and a missing marker is repaired on the next
+  install.
+- **GPU presets.** `qwen2.5-7b` Q4/Q5 for 8 GB; `qwen2.5-14b`, `mistral-small-3.2-24b`,
+  `qwen3-30b-a3b` (MoE) and `llama-3.3-70b` Q4 for 48 GB; `llama-3.3-70b-q5` for 96 GB;
+  `ternary-bonsai-2-27b` (PTQ1_0, fork-only) and `ternary-bonsai-2-27b-q2` (Q2_0, stock-compatible
+  Blackwell fallback). Sizes/SHA-256 are pinned from the HF tree API; KV geometry and trained
+  windows are read from the GGUF headers (`geometrySource: "gguf-header"`, not estimates).
+- **GPU preflight.** New start-phase rows: `gpu_probe` (nvidia-smi, with standard-path search and
+  WMI/`/proc` fallback), `gpu_compatibility` (driver floor + compute-capability range: known
+  mismatches are refused with a variant hint; unknown facts WARN), `gpu_vram_floor` (free VRAM vs
+  offloaded weights + KV at `-c` + 1 GiB overhead + 512 MiB margin; shortfall in bytes and GiB),
+  and `gpu_layers` (WARN when `-ngl > 0` is passed to a CPU variant). `ram_floor` accounts for
+  the offload: full offload leaves a 1.5 GiB host floor; partial offload keeps the residual
+  weights/KV in RAM; with no GPU detected the full model stays counted in RAM.
+- **No-GPU behavior.** `--variant cuda` on a machine without an NVIDIA GPU exits 0 with three
+  WARN rows (`gpu_probe`, `gpu_compatibility`, `gpu_vram_floor`) and the CPU path unchanged;
+  CPU checks with the default `-ngl 0` emit no `gpu_*` rows. Insufficient VRAM is a refusal (exit 1); wrong architecture or
+  fork/engine mismatch is exit 3; an old driver is exit 1.
+- **Flags.** `--variant cuda` is an alias for `cuda-12.4`; `--gpu-layers` is accepted by
+  `lin local check`, `start`, and `bench`; CUDA variants default to 99, an explicit
+  `--gpu-layers 0` is CPU-resident, and a partial count requests partial offload. The fork
+  variants resolve their own `prism-b12368-cefef7c` tag and release URLs; `--release-tag` still
+  overrides.
+- **Evidence and limits.** Offline tests cover the release pins, companion install/repair,
+  nvidia-smi/WMI parsing, driver/compute-capability rules, VRAM and offload arithmetic, and the
+  CLI/bench wiring. The real driver, CUDA initialization, actual VRAM use, fork `/v1/messages`,
+  and every tok/s projection remain to be measured on the real card — the projection tables and
+  the M14 rerun procedure are in [docs/GPU-READINESS.md](../../docs/GPU-READINESS.md) §6–§11.
 
 ## What is not implemented yet
 
@@ -1087,9 +1161,12 @@ the registry compatibility metadata) was delivered in M12 (see
 larger than the local window was delivered in M11 (see
 [docs/M11-STAGED-COMPACTION.md](../../docs/M11-STAGED-COMPACTION.md)); and the read-only
 migration-readiness doctor was delivered in M13 (see
-[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)); and the Brain Parity Benchmark
+[docs/MIGRATION-PLAN.md](../../docs/MIGRATION-PLAN.md)); the Brain Parity Benchmark
 (`lin bench`, the sanitized 30-task suite, deterministic graders and the provisional parity
-gate) was delivered in M14 (see [docs/M14-BENCH.md](../../docs/M14-BENCH.md)). Still open:
+gate) was delivered in M14 (see [docs/M14-BENCH.md](../../docs/M14-BENCH.md)); and the GPU
+readiness block (pinned CUDA/fork runtimes, GPU presets, GPU/VRAM preflight, `--variant cuda`/
+`--gpu-layers` wiring) was delivered in M16 (see [docs/GPU-READINESS.md](../../docs/GPU-READINESS.md)).
+Still open:
 interactive approvals (and
 a permission-policy switcher), mouse support, images/attachments and Markdown rendering,
 `/fork` branching, background jobs/schedules/subagents, the Lead-session tool surface

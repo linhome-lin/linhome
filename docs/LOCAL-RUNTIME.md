@@ -427,8 +427,20 @@ the model/runtime download, and `lin local check --model <id>` reports every che
 (`PASS`/`WARN`/`FAIL` + class) with the shared local exit codes. No journal, wire, or artifact
 identity changed; every existing preset still passes.
 
-Not run in this slice, stated so the claim stays checkable: the CUDA path was not installed (no
-GPU is present) and the CUDA variant is registry data only; no 7B+ model was measured on CPU *in
+M16 (2026-12-14) closed the GPU-readiness gap that M12 listed as not covered: the stock CUDA
+12.4 and 13.5 builds and the PrismML fork CPU/CUDA builds are pinned by URL, size and SHA-256
+(with the cudart companion archive and a pinned fork tag), the GPU-tier presets (7B Q4/Q5, 14B
+Q4, 24B Q4, 30B-A3B MoE Q4, 70B Q4/Q5, ternary 27B PTQ1_0 and a Q2_0 fallback) are in the
+registry with GGUF-sourced KV geometry, and the start preflight now probes the NVIDIA GPU,
+checks driver/compute-capability compatibility, and enforces a free-VRAM floor (with partial
+offload accounted in both VRAM and host RAM). `lin local check`/`start`/`bench` accept
+`--variant cuda` and `--gpu-layers`. The real driver/VRAM/tok-s behavior remains blocked on a
+real GPU; details, runbooks and the ready-vs-blocked split are in
+[GPU-READINESS.md](GPU-READINESS.md).
+
+Not run in this slice, stated so the claim stays checkable: at M12 the CUDA path was not
+installed (no GPU is present) and the CUDA variant was registry data only (closed by M16, above);
+no 7B+ model was measured on CPU *in
 this slice* (closed by [M10-7B.md](M10-7B.md), which pins, fetches, and measures Qwen2.5-7B on
 this host); the model matrix rows other than the three measured Qwen2.5 models are projections;
 `fetch` was not driven against Hugging Face in this slice (the prototype's verified artifacts were
@@ -442,10 +454,11 @@ Next step, in order:
 1. Close the remaining section 6 context item: parse `message_delta.timings` into the telemetry
    line instead of client-side timing. (The `/props` window, `/tokenize` preflight, and
    tool-results-first trim landed in M9.)
-2. When the January GPU arrives, install the pinned CUDA build (`llama-b13171-bin-win-cuda-12.4-x64.zip`
-   plus `cudart-llama-bin-win-cuda-12.4-x64.zip` from the same release), start with `-ngl 99`,
-   and re-run the model matrix with 8B Q5 and 14B Q4 to replace the projections here with
-   measurements.
+2. When the January GPU arrives, follow [GPU-READINESS.md](GPU-READINESS.md): install the
+   driver, run `lin local check --variant cuda` (or `cuda-13.5` on Blackwell), install the pinned
+   runtime (`lin local fetch --runtime --variant <name>`) and the GPU presets, then re-run the
+   model matrix and the M14 benchmark to replace the projections here with measurements. The
+   runtime archives, cudart companions and preset identities are pinned in the registry as of M16.
 3. Only then decide which model family is the line's first local brain; the runtime block is
    not the decision about which weights deserve the line.
 
@@ -507,6 +520,10 @@ download space, and a corrupt cached file frees exactly the bytes its re-downloa
 | `port_available` | an explicitly requested port is bindable now; the default is an ephemeral port |
 | `context_window` | `-c` is at least the launcher minimum; above the model's trained window is a WARN (llama.cpp runs but quality degrades) |
 
+M16 adds the GPU rows when a CUDA variant is selected (`gpu_probe`, `gpu_compatibility`,
+`gpu_vram_floor`, and `gpu_layers` when `-ngl > 0` is passed to a CPU variant) and adjusts
+`ram_floor` for the offload split; see [GPU-READINESS.md](GPU-READINESS.md) §4.
+
 ### 12.3 Registry compatibility metadata
 
 The pinned registry now records what the preflight needs, without changing any artifact identity:
@@ -519,10 +536,13 @@ The pinned registry now records what the preflight needs, without changing any a
   packings they cannot load safely).
 
 The existing Qwen2.5 0.5B/1.5B/7B presets carry the real values (Apache-2.0, 32K trained window,
-their KV geometry). A future ternary entry (e.g. `Ternary-Bonsai-2-27B-PTQ1_0`,
-`Engine: EnginePrismMLLlamaCPP`, `MinEngineTag: prism-b12368-cefef7c`, `Quant: PTQ1_0`) would be
-refused on the pinned stock `b13171` CPU build with exit 3 instead of loading a file the engine
-cannot interpret.
+their KV geometry). M16 pins the ternary entry `ternary-bonsai-2-27b`
+(`Engine: EnginePrismMLLlamaCPP`, `MinEngineTag: prism-b12368-cefef7c`, `Quant: PTQ1_0`) plus its
+stock-compatible `Q2_0` sibling: the PTQ1_0 file is refused on the pinned stock `b13171` builds
+with exit 3 (engine family + quantization) instead of loading a file the engine cannot interpret,
+and passes on `prism-cpu`/`prism-cuda-12.4`. Runtime variants now also record `GPU`,
+`SupportedFormats`/`UnsupportedFormats`, driver/compute-capability bounds, and the cudart
+companion archive.
 
 `lin local check --json` prints the report verbatim:
 
@@ -557,11 +577,16 @@ memory, port, or a real model.
 
 ### 12.5 What is not covered (stated honestly)
 
-- **CUDA driver check.** The `cuda-12.4` variant is registry data only; this host has no NVIDIA
-  GPU, so no driver/runtime compatibility check exists yet.
-- **GPU VRAM detection and a VRAM floor.** `ram_floor` reasons about host physical memory, not
-  VRAM; a future GPU launch pins `-ngl 99` and still plans context from system RAM (the research
-  note's known way to OOM a 12 GB card). Pinning `-c` explicitly is the current mitigation.
+- **CUDA driver check — added in M16, unverified on hardware.** `gpu_compatibility` now compares
+  the probed driver and compute capability with the selected variant's floor/range
+  (`cuda-12.4`: ≥ 551.61, compute 5.0–9.0; `cuda-13.5`: ≥ 580.00, compute 7.5+). This host has
+  no NVIDIA GPU, so the checks are exercised with injected probes only; the first real card is
+  the hardware verification.
+- **GPU VRAM detection and a VRAM floor — added in M16, unverified on hardware.** `gpu_vram_floor`
+  compares free VRAM from `nvidia-smi` with offloaded weights + KV at `-c` + 1 GiB overhead +
+  512 MiB margin; partial `-ngl` scales both the VRAM and host-RAM floors, and with no GPU the
+  full model stays counted in host RAM. The overhead/margin are conservative estimates, not
+  measurements; pinning `-c` explicitly remains the operator's control.
 - **Hugging Face API reachability.** Preflight is offline by design: DNS, TLS, proxy/captive-portal
   and rate-limit failures still surface during `fetch`, not before it.
 - **An actual load + smoke turn.** A registry entry is a selection policy, not a capability probe;

@@ -315,3 +315,45 @@ func TestBenchLocalModelPreflightDoesNotFetch(t *testing.T) {
 		t.Errorf("failed local start wrote a report: %v", entries)
 	}
 }
+
+// TestBenchLocalRuntimeFlagsCLI pins the bench CUDA/GPU flag surface offline:
+// --variant/--gpu-layers are local-only, an unknown variant is a usage error
+// before any sidecar starts, and the help text documents the new presets and
+// variants.
+func TestBenchLocalRuntimeFlagsCLI(t *testing.T) {
+	out := t.TempDir()
+	work := t.TempDir()
+
+	// --mock never starts a sidecar: local-only flags are refused.
+	code, _, stderr := runCLI(t, "bench", "--mock", "--variant", "cuda", "--quiet", "--out", out, "--work-dir", work)
+	if code != exitUsage || !strings.Contains(stderr, "--variant") {
+		t.Fatalf("bench --mock --variant cuda: code=%d stderr=%q, want usage error", code, stderr)
+	}
+
+	// Unknown variant: usage error before any model/runtime lookup.
+	cache := filepath.Join(t.TempDir(), "cache")
+	code, _, stderr = runCLI(t, "bench", "--quiet", "--local-model", "qwen2.5-7b", "--variant", "bogus", "--cache-root", cache, "--out", out, "--work-dir", work)
+	if code != exitUsage || !strings.Contains(stderr, "unknown runtime variant") {
+		t.Fatalf("bench --variant bogus: code=%d stderr=%q, want usage error", code, stderr)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Errorf("a rejected bench runtime created the cache root: %v", err)
+	}
+
+	// Negative -ngl is a usage error.
+	code, _, stderr = runCLI(t, "bench", "--quiet", "--local-model", "qwen2.5-7b", "--gpu-layers", "-1", "--cache-root", cache, "--out", out, "--work-dir", work)
+	if code != exitUsage {
+		t.Fatalf("bench --gpu-layers -1: code=%d stderr=%q, want usage error", code, stderr)
+	}
+
+	// Help documents the CUDA variants, the -ngl default, and the GPU presets.
+	code, stdout, _ := runCLI(t, "bench", "--help")
+	if code != exitOK {
+		t.Fatalf("bench --help: code=%d", code)
+	}
+	for _, want := range []string{"cuda-13.5", "prism-cuda-12.4", "99 for CUDA", "ternary-bonsai-2-27b", "llama-3.3-70b-q5"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("bench help missing %q", want)
+		}
+	}
+}

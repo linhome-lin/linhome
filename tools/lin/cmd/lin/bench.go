@@ -28,8 +28,11 @@ usage:
 providers (choose exactly one unless --list):
   --mock                    offline scripted oracle: proves the harness and the graders
                             (no model; loopback mock only; 100% is a ceiling, not a brain)
-  --local-model <name>      start a pinned llama.cpp sidecar for this run: qwen2.5-7b,
-                            qwen2.5-1.5b, smoke (verified cache; no download)
+  --local-model <name>      start a pinned llama.cpp sidecar for this run (verified cache;
+                            no download): smoke, qwen2.5-1.5b, qwen2.5-7b, qwen2.5-7b-q5,
+                            qwen2.5-14b, mistral-small-3.2-24b, qwen3-30b-a3b,
+                            llama-3.3-70b, llama-3.3-70b-q5, ternary-bonsai-2-27b,
+                            ternary-bonsai-2-27b-q2
   --base-url <url> --model <id>
                             use an already-running Messages endpoint; loopback is fine,
                             a non-loopback URL additionally needs --allow-remote and
@@ -47,9 +50,11 @@ common options:
                             <repo>/tools/local-runtime/.cache); needs the verified model
   --ctx <n>                 local sidecar context window (default 8192)
   --threads <n>             local llama-server threads (default: the runtime default)
-  --variant <name>          local runtime variant (default cpu; e.g. cuda-12.4 when
-                            that runtime is installed)
-  --gpu-layers <n>          llama-server -ngl value (default 0; a CUDA build uses 99)
+  --variant <name>          local runtime variant (default cpu): cpu, cuda (alias
+                            cuda-12.4), cuda-13.5, prism-cpu, prism-cuda-12.4; the PrismML
+                            fork variants are required for the PTQ1_0 ternary preset
+  --gpu-layers <n>          llama-server -ngl value (default 0 for cpu, 99 for CUDA
+                            variants; a partial count requests partial offload)
   --temp <f>                local sampling temperature (default 0 = greedy)
   --seed <n>                local RNG seed (default 1)
   --effort <level>          off (default), low, high, max
@@ -166,13 +171,14 @@ func runBench(args []string, stdout, stderr io.Writer) int {
 		}
 		opts.Threads = int(parsed)
 	}
-	if value := flags.values["gpu-layers"]; value != "" {
+	if value, present := flags.values["gpu-layers"]; present {
 		parsed, parseErr := parseNonNegativeInteger("--gpu-layers", value)
 		if parseErr != nil {
 			fmt.Fprintf(stderr, "lin bench: %v\n", parseErr)
 			return exitUsage
 		}
 		opts.GPULayers = int(parsed)
+		opts.GPULayersSet = true
 	}
 	if value := flags.values["max-tokens"]; value != "" {
 		parsed, parseErr := parsePositiveInteger("--max-tokens", value)

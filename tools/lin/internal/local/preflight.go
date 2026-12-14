@@ -75,28 +75,32 @@ const (
 // Check names. They are stable because `lin local check --json` is a machine
 // interface; tests and operators match on them.
 const (
-	CheckModelIdentity   = "model_identity"
-	CheckArtifactSize    = "artifact_size"
-	CheckRevisionPinned  = "revision_pinned"
-	CheckSHA256Pinned    = "sha256_pinned"
-	CheckLicenseRecorded = "license_recorded"
-	CheckArtifactURL     = "artifact_url"
-	CheckCacheFence      = "cache_fence"
-	CheckDiskSpace       = "disk_space"
-	CheckOfflineCache    = "offline_cache"
-	CheckLoopbackHost    = "loopback_host"
-	CheckLivePort        = "live_port"
-	CheckLivePath        = "live_path"
-	CheckModelArtifact   = "model_artifact"
-	CheckRuntimeArtifact = "runtime_artifact"
-	CheckRuntimeRecord   = "runtime_record"
-	CheckEngineFamily    = "engine_family"
-	CheckEngineVersion   = "engine_version"
-	CheckQuantization    = "quantization_format"
-	CheckRequiredFlags   = "required_flags"
-	CheckRAMFloor        = "ram_floor"
-	CheckPortAvailable   = "port_available"
-	CheckContextWindow   = "context_window"
+	CheckModelIdentity    = "model_identity"
+	CheckArtifactSize     = "artifact_size"
+	CheckRevisionPinned   = "revision_pinned"
+	CheckSHA256Pinned     = "sha256_pinned"
+	CheckLicenseRecorded  = "license_recorded"
+	CheckArtifactURL      = "artifact_url"
+	CheckCacheFence       = "cache_fence"
+	CheckDiskSpace        = "disk_space"
+	CheckOfflineCache     = "offline_cache"
+	CheckLoopbackHost     = "loopback_host"
+	CheckLivePort         = "live_port"
+	CheckLivePath         = "live_path"
+	CheckModelArtifact    = "model_artifact"
+	CheckRuntimeArtifact  = "runtime_artifact"
+	CheckRuntimeRecord    = "runtime_record"
+	CheckEngineFamily     = "engine_family"
+	CheckEngineVersion    = "engine_version"
+	CheckQuantization     = "quantization_format"
+	CheckRequiredFlags    = "required_flags"
+	CheckRAMFloor         = "ram_floor"
+	CheckPortAvailable    = "port_available"
+	CheckContextWindow    = "context_window"
+	CheckGPULayers        = "gpu_layers"
+	CheckGPUProbe         = "gpu_probe"
+	CheckGPUCompatibility = "gpu_compatibility"
+	CheckGPUVramFloor     = "gpu_vram_floor"
 )
 
 // PreflightCheck is one compatibility check. RequiredBytes, AvailableBytes, and
@@ -115,9 +119,12 @@ type PreflightCheck struct {
 
 // PreflightReport is the settled outcome of one preflight run.
 type PreflightReport struct {
-	Phase  string           `json:"phase"`
-	Model  string           `json:"model,omitempty"`
-	Checks []PreflightCheck `json:"checks"`
+	Phase          string           `json:"phase"`
+	Model          string           `json:"model,omitempty"`
+	RuntimeVariant string           `json:"runtimeVariant,omitempty"`
+	GPULayers      int              `json:"gpuLayers"`
+	GPU            *GPUInfo         `json:"gpu,omitempty"`
+	Checks         []PreflightCheck `json:"checks"`
 }
 
 // OK reports whether no check failed.
@@ -234,6 +241,9 @@ type HostFacts struct {
 	PortFree func(port int) bool
 	// VersionProbe runs `<exe> --version` and returns its combined output.
 	VersionProbe func(ctx context.Context, exe string) (string, error)
+	// GPU probes the NVIDIA GPU for a CUDA start. nil falls back to the real
+	// nvidia-smi/WMI/proc probe; tests inject a fixed GPUInfo (or an error).
+	GPU func(ctx context.Context) (GPUInfo, error)
 }
 
 // diskFree probes free disk space.
@@ -266,6 +276,14 @@ func (facts HostFacts) versionProbe(ctx context.Context, exe string) (string, er
 		return facts.VersionProbe(ctx, exe)
 	}
 	return probeServerVersion(ctx, exe)
+}
+
+// gpu probes the NVIDIA GPU for the CUDA preflight.
+func (facts HostFacts) gpu(ctx context.Context) (GPUInfo, error) {
+	if facts.GPU != nil {
+		return facts.GPU(ctx)
+	}
+	return ProbeGPU(ctx, DefaultGPUProbe()), nil
 }
 
 // PreflightOptions tunes one preflight run. The zero value is the production
@@ -307,6 +325,11 @@ type PreflightRequest struct {
 	Port int
 	// CtxSize is the planned -c window (0 = the preset/default).
 	CtxSize int
+	// GPULayers is the planned -ngl value; GPULayersSet distinguishes an
+	// explicit 0 from "not supplied" (a CUDA variant then defaults to
+	// DefaultGPULayers).
+	GPULayers    int
+	GPULayersSet bool
 	// ExtraArgs are operator-supplied llama-server arguments (after --).
 	ExtraArgs []string
 	// Offline refuses any download; the fetch preflight then insists on a
@@ -332,6 +355,9 @@ func RunPreflight(ctx context.Context, request PreflightRequest) PreflightReport
 		phase = PhaseAll
 	}
 	report := PreflightReport{Phase: string(phase), Model: request.modelName()}
+	if request.RuntimeVariant != nil {
+		report.RuntimeVariant = request.RuntimeVariant.Name
+	}
 	switch phase {
 	case PhaseFetch, PhaseStart, PhaseAll:
 	default:
@@ -343,6 +369,7 @@ func RunPreflight(ctx context.Context, request PreflightRequest) PreflightReport
 		appendFetchChecks(&report, request)
 	}
 	if phase == PhaseStart || phase == PhaseAll {
+		report.GPULayers = resolvedGPULayers(request, request.RuntimeVariant)
 		appendStartChecks(ctx, &report, request)
 	}
 	return report
@@ -490,27 +517,46 @@ func appendDiskCheck(report *PreflightReport, request PreflightRequest, spec *Mo
 	// An already-cached artifact needs no download space. A cached file that
 	// later fails its digest is removed before the re-download, freeing exactly
 	// the bytes the re-download writes, so this is not an under-count.
-	if cachedArtifactPresent(destination, spec.Size) {
+	artifactBytes := int64(0)
+	if !cachedArtifactPresent(destination, spec.Size) {
+		if spec.Size <= 0 {
+			report.warn(CheckDiskSpace, PhaseFetch, "artifact size unknown; free disk cannot be preflighted (the downloader still checks as it writes)")
+			return
+		}
+		artifactBytes = spec.Size
+		part := sizeOf(destination + ".part")
+		if part > 0 && part < artifactBytes {
+			artifactBytes -= part
+		}
+	}
+	runtimeBytes := int64(0)
+	if request.IncludeRuntime && request.RuntimeVariant != nil && request.Cache != nil {
+		variant := request.RuntimeVariant
+		tag := runtimeTagForVariant(request.RuntimeTag, variant)
+		if !runtimeArtifactsComplete(request.Cache, tag, *variant) {
+			downloads := request.Cache.DownloadsRoot()
+			if variant.Size > 0 && sizeOf(filepath.Join(downloads, variant.AssetName)) != variant.Size {
+				runtimeBytes += variant.Size
+			}
+			if variant.HasCompanion() && variant.CompanionSize > 0 &&
+				sizeOf(filepath.Join(downloads, variant.CompanionAssetName)) != variant.CompanionSize {
+				runtimeBytes += variant.CompanionSize
+			}
+		}
+	}
+	required := artifactBytes + runtimeBytes
+	if required <= 0 {
 		report.pass(CheckDiskSpace, PhaseFetch, "the artifact is already cached ("+destination+"); no download space is needed")
 		return
 	}
-	required := spec.Size
-	if required > 0 {
-		part := sizeOf(destination + ".part")
-		if part > 0 && part < required {
-			required -= part
-		}
-	}
-	if request.IncludeRuntime && request.RuntimeVariant != nil && request.Cache != nil {
-		runtimePresent := isFile(request.Cache.ServerExe(runtimeTagOr(request.RuntimeTag), request.RuntimeVariant.Name))
-		zipPresent := sizeOf(filepath.Join(request.Cache.DownloadsRoot(), request.RuntimeVariant.AssetName)) == request.RuntimeVariant.Size
-		if !runtimePresent && !zipPresent && request.RuntimeVariant.Size > 0 {
-			required += request.RuntimeVariant.Size
-		}
-	}
-	if required <= 0 {
-		report.warn(CheckDiskSpace, PhaseFetch, "artifact size unknown; free disk cannot be preflighted (the downloader still checks as it writes)")
-		return
+	var breakdown string
+	switch {
+	case artifactBytes > 0 && runtimeBytes > 0:
+		breakdown = fmt.Sprintf("%s for the artifact + %s for the runtime archive(s)", formatByteCount(artifactBytes), formatByteCount(runtimeBytes))
+	case runtimeBytes > 0:
+		breakdown = fmt.Sprintf("%s for the runtime archive(s)", formatByteCount(runtimeBytes))
+	default:
+		breakdown = fmt.Sprintf("%s for the artifact", formatByteCount(artifactBytes))
 	}
 	needed := required + DiskSafetyMarginBytes
 	probePath := diskProbePath(destination)
@@ -521,14 +567,14 @@ func appendDiskCheck(report *PreflightReport, request PreflightRequest, spec *Mo
 	}
 	if free < needed {
 		report.failResource(CheckDiskSpace, PhaseFetch, ClassRuntime, needed, free,
-			fmt.Sprintf("free disk on %s is %s, the fetch needs %s (%s for the artifact plus a %s margin): short by %s",
-				probePath, formatByteCount(free), formatByteCount(needed), formatByteCount(required),
+			fmt.Sprintf("free disk on %s is %s, the fetch needs %s (%s plus a %s margin): short by %s",
+				probePath, formatByteCount(free), formatByteCount(needed), breakdown,
 				formatByteCount(DiskSafetyMarginBytes), formatByteCount(needed-free)))
 		return
 	}
 	report.passResource(CheckDiskSpace, PhaseFetch,
-		fmt.Sprintf("free disk on %s is %s; the fetch needs %s (%s for the artifact plus a %s margin)",
-			probePath, formatByteCount(free), formatByteCount(needed), formatByteCount(required),
+		fmt.Sprintf("free disk on %s is %s; the fetch needs %s (%s plus a %s margin)",
+			probePath, formatByteCount(free), formatByteCount(needed), breakdown,
 			formatByteCount(DiskSafetyMarginBytes)),
 		needed, free)
 }
@@ -538,7 +584,7 @@ func appendStartChecks(ctx context.Context, report *PreflightReport, request Pre
 	facts := request.Options.hostFacts()
 	spec := request.Model
 	variant := request.RuntimeVariant
-	tag := runtimeTagOr(request.RuntimeTag)
+	tag := runtimeTagForVariant(request.RuntimeTag, variant)
 
 	// Resolve the planned paths once; every later check uses the same values.
 	modelPath := strings.TrimSpace(request.ModelPath)
@@ -601,7 +647,30 @@ func appendStartChecks(ctx context.Context, report *PreflightReport, request Pre
 	appendQuantizationCheck(report, spec, variant)
 	appendRequiredFlagsCheck(report, spec, request.ExtraArgs)
 	ctxSize := resolvedCtxSize(request, spec)
-	appendRAMFloorCheck(report, request, facts, spec, modelPath, ctxSize)
+	gpuLayers := resolvedGPULayers(request, variant)
+	report.GPULayers = gpuLayers
+	var gpuInfo *GPUInfo
+	if variant != nil && variant.GPU {
+		probed, probeErr := facts.gpu(ctx)
+		if probeErr != nil {
+			probed = GPUInfo{Detected: false, Note: "GPU probe failed: " + cleanDetail(probeErr)}
+		}
+		gpuInfo = &probed
+		report.GPU = gpuInfo
+		appendGPUProbeChecks(report, variant, *gpuInfo)
+	} else if gpuLayers > 0 {
+		variantName := "none"
+		if variant != nil {
+			variantName = variant.Name
+		}
+		report.warn(CheckGPULayers, PhaseStart,
+			fmt.Sprintf("runtime variant %s is not a CUDA build; -ngl %d is passed to llama-server but the CPU build ignores it (use --variant cuda on an NVIDIA GPU)", variantName, gpuLayers))
+	}
+	offload := applyGPUOffload(request, variant, spec, modelPath, ctxSize, gpuInfo)
+	appendRAMFloorCheck(report, facts, offload)
+	if variant != nil && variant.GPU {
+		appendGPUVramFloorCheck(report, variant, offload, *gpuInfo)
+	}
 	appendPortAvailableCheck(report, request, facts)
 	appendContextWindowCheck(report, spec, ctxSize)
 }
@@ -716,16 +785,40 @@ func appendRuntimeRecordCheck(report *PreflightReport, request PreflightRequest,
 		return
 	}
 	record := readRuntimeRecord(request.Cache.RuntimeRecordPath(tag, variant.Name))
+	root := request.Cache.RuntimeDir(tag, variant.Name)
+	exePresent := isFile(filepath.Join(root, ServerExecutableName))
+	companionMarker := strings.TrimSpace(variant.CompanionMarker)
+	companionPresent := companionMarker == "" || isFile(filepath.Join(root, companionMarker))
 	switch {
 	case record == nil || strings.TrimSpace(record.ZipSHA256) == "":
+		if variant.HasCompanion() && exePresent && !companionPresent {
+			report.warn(CheckRuntimeRecord, PhaseStart,
+				fmt.Sprintf("the installed %s runtime has no %s marker; the start will install the %s companion archive automatically",
+					variant.Name, companionMarker, variant.CompanionAssetName))
+			return
+		}
 		report.pass(CheckRuntimeRecord, PhaseStart, "no conflicting runtime install record")
 	case variant.Pinned && strings.TrimSpace(variant.SHA256) != "" &&
 		!strings.EqualFold(record.ZipSHA256, variant.SHA256):
 		report.fail(CheckRuntimeRecord, PhaseStart, ClassData,
 			fmt.Sprintf("the installed %s runtime was built from zip sha256 %s, but the registry pins %s; remove %s or pass --force",
-				variant.Name, record.ZipSHA256, variant.SHA256, request.Cache.RuntimeDir(tag, variant.Name)))
+				variant.Name, record.ZipSHA256, variant.SHA256, root))
+	case variant.HasCompanion() && strings.TrimSpace(record.CompanionZipSHA256) != "" &&
+		variant.Pinned && strings.TrimSpace(variant.CompanionSHA256) != "" &&
+		!strings.EqualFold(record.CompanionZipSHA256, variant.CompanionSHA256):
+		report.fail(CheckRuntimeRecord, PhaseStart, ClassData,
+			fmt.Sprintf("the installed %s runtime used cudart zip sha256 %s, but the registry pins %s; remove %s or pass --force",
+				variant.Name, record.CompanionZipSHA256, variant.CompanionSHA256, root))
+	case variant.HasCompanion() && exePresent && !companionPresent:
+		report.warn(CheckRuntimeRecord, PhaseStart,
+			fmt.Sprintf("the installed %s runtime is missing its CUDA runtime companion (%s); the start will install/repair the %s archive automatically",
+				variant.Name, companionMarker, variant.CompanionAssetName))
 	default:
-		report.pass(CheckRuntimeRecord, PhaseStart, "runtime install record is consistent with the registry")
+		if variant.HasCompanion() {
+			report.pass(CheckRuntimeRecord, PhaseStart, "runtime install record is consistent with the registry (including the cudart companion)")
+		} else {
+			report.pass(CheckRuntimeRecord, PhaseStart, "runtime install record is consistent with the registry")
+		}
 	}
 }
 
@@ -838,44 +931,237 @@ func appendRequiredFlagsCheck(report *PreflightReport, spec *ModelSpec, extraArg
 }
 
 // appendRAMFloorCheck compares available physical memory with the start floor:
-// weights + KV at the requested context + runtime overhead + safety margin.
-func appendRAMFloorCheck(report *PreflightReport, request PreflightRequest, facts HostFacts, spec *ModelSpec, modelPath string, ctxSize int) {
-	modelBytes := int64(0)
-	kvBytes := DefaultKVBytesPerToken * int64(ctxSize)
-	if spec != nil {
-		modelBytes = spec.Size
-		kvBytes = spec.KVBytesAt(ctxSize)
-	}
-	if modelBytes <= 0 && modelPath != "" {
-		if info, err := os.Stat(modelPath); err == nil && !info.IsDir() {
-			modelBytes = info.Size()
-		}
-	}
+// weights + KV at the requested context + runtime overhead + safety margin. For
+// a CUDA start the host floor is reduced by the share of weights and KV the
+// offload plan moves to VRAM; with no GPU detected the full model stays counted
+// in host RAM (the CUDA build has no offload target).
+func appendRAMFloorCheck(report *PreflightReport, facts HostFacts, offload gpuOffloadPlan) {
+	modelBytes := offload.modelBytes
+	kvBytes := offload.kvBytes
+	ctxSize := offload.ctxSize
 	if modelBytes <= 0 {
 		report.warn(CheckRAMFloor, PhaseStart, "RAM floor unknown: no pinned model size and no present model file")
 		return
 	}
-	floor := modelBytes + kvBytes + RuntimeOverheadBytes
-	required := floor + RAMSafetyMarginBytes
 	available, err := facts.memoryAvailable()
 	if err != nil {
 		report.warn(CheckRAMFloor, PhaseStart, "could not measure available memory: "+cleanDetail(err))
 		return
 	}
+	if offload.applicable && offload.gpuLayers > 0 && offload.gpu != nil && offload.gpu.Detected {
+		required := offload.hostRAMRequiredBytes()
+		var breakdown string
+		if offload.hostWeights == 0 && offload.hostKV == 0 {
+			breakdown = fmt.Sprintf("%s runtime overhead + %s safety margin; %s",
+				formatByteCount(RuntimeOverheadBytes), formatByteCount(RAMSafetyMarginBytes), offload.describeOffload())
+		} else {
+			breakdown = fmt.Sprintf("%s residual weights + %s residual KV at context %d + %s runtime overhead + %s safety margin; %s",
+				formatByteCount(offload.hostWeights), formatByteCount(offload.hostKV), ctxSize,
+				formatByteCount(RuntimeOverheadBytes), formatByteCount(RAMSafetyMarginBytes), offload.describeOffload())
+		}
+		if available < required {
+			report.failResource(CheckRAMFloor, PhaseStart, ClassRuntime, required, available,
+				fmt.Sprintf("available RAM is %s, the host start floor is %s (%s): short by %s",
+					formatByteCount(available), formatByteCount(required), breakdown, formatByteCount(required-available)))
+			return
+		}
+		report.passResource(CheckRAMFloor, PhaseStart,
+			fmt.Sprintf("available RAM %s is above the %s host floor (%s)", formatByteCount(available), formatByteCount(required), breakdown),
+			required, available)
+		return
+	}
+	floor := modelBytes + kvBytes + RuntimeOverheadBytes
+	required := floor + RAMSafetyMarginBytes
+	extra := ""
+	switch {
+	case offload.applicable && offload.gpuLayers > 0:
+		extra = fmt.Sprintf("; no NVIDIA GPU detected, so -ngl %d has no offload target and the full model is counted in host RAM", offload.gpuLayers)
+	case offload.applicable:
+		extra = "; gpu-layers 0: the model is host-RAM resident"
+	}
 	if available < required {
 		report.failResource(CheckRAMFloor, PhaseStart, ClassRuntime, required, available,
-			fmt.Sprintf("available RAM is %s, the start floor is %s (%s weights + %s KV at context %d + %s runtime overhead + %s safety margin): short by %s",
+			fmt.Sprintf("available RAM is %s, the start floor is %s (%s weights + %s KV at context %d + %s runtime overhead + %s safety margin): short by %s%s",
 				formatByteCount(available), formatByteCount(required), formatByteCount(modelBytes),
 				formatByteCount(kvBytes), ctxSize, formatByteCount(RuntimeOverheadBytes),
-				formatByteCount(RAMSafetyMarginBytes), formatByteCount(required-available)))
+				formatByteCount(RAMSafetyMarginBytes), formatByteCount(required-available), extra))
 		return
 	}
 	report.passResource(CheckRAMFloor, PhaseStart,
-		fmt.Sprintf("available RAM %s is above the %s floor (%s weights + %s KV at context %d + %s runtime overhead + %s safety margin)",
+		fmt.Sprintf("available RAM %s is above the %s floor (%s weights + %s KV at context %d + %s runtime overhead + %s safety margin)%s",
 			formatByteCount(available), formatByteCount(required), formatByteCount(modelBytes),
 			formatByteCount(kvBytes), ctxSize, formatByteCount(RuntimeOverheadBytes),
-			formatByteCount(RAMSafetyMarginBytes)),
+			formatByteCount(RAMSafetyMarginBytes), extra),
 		required, available)
+}
+
+// appendGPUProbeChecks records GPU detection and the runtime/GPU pairing (driver
+// floor and compute-capability range). A missing GPU is a WARN, not a failure:
+// the CPU path stays usable and the VRAM floor remains unchecked.
+func appendGPUProbeChecks(report *PreflightReport, variant *RuntimeVariant, info GPUInfo) {
+	if !info.Detected {
+		note := strings.TrimSpace(info.Note)
+		if note == "" {
+			note = "no NVIDIA GPU detected"
+		}
+		report.warn(CheckGPUProbe, PhaseStart, note+"; GPU driver/VRAM checks are skipped and the CPU path (--variant cpu) is unaffected")
+		report.warn(CheckGPUCompatibility, PhaseStart, "GPU/runtime compatibility skipped: no NVIDIA GPU detected")
+		return
+	}
+	report.pass(CheckGPUProbe, PhaseStart, formatGPUIdentity(info))
+
+	problems := make([]string, 0, 2)
+	warnings := make([]string, 0, 2)
+	problemClass := ClassRuntime
+	addProblem := func(class CheckClass, text string) {
+		if len(problems) == 0 {
+			problemClass = class
+		}
+		problems = append(problems, text)
+	}
+
+	if minimum := strings.TrimSpace(variant.MinDriverVersion); minimum != "" {
+		switch {
+		case strings.TrimSpace(info.DriverVersion) == "":
+			warnings = append(warnings, fmt.Sprintf("driver version unknown (need >= %s)", minimum))
+		default:
+			atLeast, known := versionAtLeast(info.DriverVersion, minimum)
+			switch {
+			case !known:
+				warnings = append(warnings, fmt.Sprintf("driver version %q could not be compared with the %s minimum %s", info.DriverVersion, variant.Name, minimum))
+			case !atLeast:
+				addProblem(ClassRuntime, fmt.Sprintf("NVIDIA driver %s is older than %s's minimum %s; install a current NVIDIA driver", info.DriverVersion, variant.Name, minimum))
+			}
+		}
+	}
+	if strings.TrimSpace(variant.MinComputeCapability) != "" || strings.TrimSpace(variant.MaxComputeCapability) != "" {
+		supported, verified, detail := checkComputeCapability(info.ComputeCapability, *variant)
+		switch {
+		case !verified:
+			warnings = append(warnings, detail)
+		case !supported:
+			addProblem(ClassData, detail+"; "+gpuVariantHint(info.ComputeCapability, variant))
+		}
+	}
+	switch {
+	case len(problems) > 0:
+		detail := strings.Join(problems, "; ")
+		if len(warnings) > 0 {
+			detail += " (also: " + strings.Join(warnings, "; ") + ")"
+		}
+		report.fail(CheckGPUCompatibility, PhaseStart, problemClass, detail)
+	case len(warnings) > 0:
+		report.warn(CheckGPUCompatibility, PhaseStart, "GPU/runtime compatibility could not be fully verified: "+strings.Join(warnings, "; "))
+	default:
+		passed := make([]string, 0, 2)
+		if minimum := strings.TrimSpace(variant.MinDriverVersion); minimum != "" {
+			passed = append(passed, fmt.Sprintf("driver %s meets the %s minimum %s", info.DriverVersion, variant.Name, minimum))
+		}
+		if strings.TrimSpace(variant.MinComputeCapability) != "" || strings.TrimSpace(variant.MaxComputeCapability) != "" {
+			_, _, detail := checkComputeCapability(info.ComputeCapability, *variant)
+			passed = append(passed, detail)
+		}
+		if len(passed) == 0 {
+			passed = append(passed, "no driver or compute-capability bounds are recorded for this variant")
+		}
+		report.pass(CheckGPUCompatibility, PhaseStart, strings.Join(passed, "; "))
+	}
+}
+
+// formatGPUIdentity renders the gpu_probe PASS detail.
+func formatGPUIdentity(info GPUInfo) string {
+	name := formatGPUName(info)
+	facts := make([]string, 0, 5)
+	if info.MemoryTotalBytes > 0 {
+		facts = append(facts, formatByteCount(info.MemoryTotalBytes)+" VRAM total")
+	}
+	if info.MemoryFreeBytes > 0 {
+		facts = append(facts, formatByteCount(info.MemoryFreeBytes)+" free")
+	}
+	if info.DriverVersion != "" {
+		facts = append(facts, "driver "+info.DriverVersion)
+	}
+	if info.ComputeCapability != "" {
+		facts = append(facts, "compute capability "+info.ComputeCapability)
+	}
+	if info.Source != "" {
+		facts = append(facts, "source "+info.Source)
+	}
+	detail := name
+	if len(facts) > 0 {
+		detail += ": " + strings.Join(facts, ", ")
+	}
+	if note := strings.TrimSpace(info.Note); note != "" {
+		detail += " (" + note + ")"
+	}
+	return detail
+}
+
+// gpuVariantHint suggests the right variant for a compute-capability mismatch.
+func gpuVariantHint(capability string, variant *RuntimeVariant) string {
+	if variant == nil {
+		return "select a CUDA variant whose supported compute capability covers this GPU"
+	}
+	major, _, ok := parseComputeCapability(capability)
+	if !ok {
+		return "verify the GPU architecture against the selected runtime variant"
+	}
+	switch {
+	case major >= 10 && variant.Name == "cuda-12.4":
+		return "use --variant cuda-13.5: CUDA 13.5 carries Blackwell kernels while the pinned CUDA 12.4 build stops at Hopper (9.0)"
+	case major >= 10 && variant.Name == "prism-cuda-12.4":
+		return "the pinned PrismML fork has no CUDA 13.5 Windows build; run the ternary model on a pre-Blackwell GPU or use ternary-bonsai-2-27b-q2 (Q2_0) with --variant cuda-13.5"
+	case major < 7 && variant.Name == "cuda-13.5":
+		return "use --variant cuda-12.4: CUDA 13.5 dropped pre-Turing GPUs, while CUDA 12.4 covers compute 5.0-9.0"
+	default:
+		return "select a CUDA variant whose supported compute capability covers this GPU"
+	}
+}
+
+// appendGPUVramFloorCheck compares free VRAM with the CUDA start floor:
+// offloaded weights + offloaded KV at the requested context + VRAM overhead +
+// VRAM safety margin. Insufficient VRAM is a refusal (exit 1); a missing GPU,
+// unknown model size, or unreadable free-VRAM field is a WARN so the CPU path
+// and an operator-supplied GPU probe are never blocked by a measurement gap.
+func appendGPUVramFloorCheck(report *PreflightReport, variant *RuntimeVariant, plan gpuOffloadPlan, info GPUInfo) {
+	if plan.gpuLayers <= 0 {
+		report.pass(CheckGPUVramFloor, PhaseStart,
+			"gpu-layers 0: no GPU offload requested, so no VRAM floor applies; weights and KV stay in host RAM (pass --gpu-layers 99 with a CUDA variant for the GPU path)")
+		return
+	}
+	if !info.Detected {
+		report.warn(CheckGPUVramFloor, PhaseStart, "VRAM floor skipped: no NVIDIA GPU detected; the CPU path (--variant cpu) is unaffected")
+		return
+	}
+	if plan.modelBytes <= 0 {
+		report.warn(CheckGPUVramFloor, PhaseStart, "VRAM floor unknown: no pinned model size and no present model file")
+		return
+	}
+	if info.MemoryFreeBytes <= 0 {
+		total := ""
+		if info.MemoryTotalBytes > 0 {
+			total = " (total " + formatByteCount(info.MemoryTotalBytes) + ")"
+		}
+		report.warn(CheckGPUVramFloor, PhaseStart, "free VRAM is unknown"+total+": nvidia-smi did not report memory.free, so the VRAM floor is skipped")
+		return
+	}
+	required := plan.vramRequiredBytes()
+	free := info.MemoryFreeBytes
+	total := info.MemoryTotalBytes
+	conservative := ""
+	if plan.conservative {
+		conservative = "; the block count is unknown, so the floor conservatively assumes the full model"
+	}
+	detail := fmt.Sprintf("%s; VRAM floor is %s (%s offloaded weights + %s offloaded KV at context %d + %s VRAM overhead + %s VRAM margin)%s; free VRAM is %s of %s total",
+		plan.describeOffload(), formatByteCount(required), formatByteCount(plan.offloadedWeights),
+		formatByteCount(plan.offloadedKV), plan.ctxSize, formatByteCount(VRAMOverheadBytes),
+		formatByteCount(VRAMSafetyMarginBytes), conservative, formatByteCount(free), formatByteCount(total))
+	if free < required {
+		report.failResource(CheckGPUVramFloor, PhaseStart, ClassRuntime, required, free,
+			detail+fmt.Sprintf(": short by %s; lower --ctx, pass a smaller --gpu-layers for partial offload, or choose a smaller quant/preset", formatByteCount(required-free)))
+		return
+	}
+	report.passResource(CheckGPUVramFloor, PhaseStart, detail, required, free)
 }
 
 // appendPortAvailableCheck verifies an explicitly requested port is bindable.

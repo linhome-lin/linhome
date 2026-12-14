@@ -37,14 +37,16 @@ type ServerConfig struct {
 	CtxSize int
 	// Threads is -t; 0 => the logical processor count.
 	Threads int
-	// GPULayers is -ngl; 0 on the CPU build, 99 on a CUDA build later.
+	// GPULayers is -ngl; 0 on the CPU build, DefaultGPULayers (99) on a CUDA
+	// build unless the operator passes --gpu-layers. The CLI/bench resolve that
+	// default before building the plan; an explicit 0 means CPU-resident.
 	GPULayers int
 	// Alias is the model alias reported by /v1/models.
 	Alias string
 	// RuntimeTag is the pinned llama.cpp release tag (default: ReleaseTag).
 	RuntimeTag string
-	// RuntimeVariant is "cpu" (default) or a registered variant such as
-	// "cuda-12.4".
+	// RuntimeVariant is "cpu" (default), a registered variant such as
+	// "cuda-12.4"/"cuda-13.5", or a short alias such as "cuda".
 	RuntimeVariant string
 	// ExtraArgs are appended after the managed argv. Args that could change the
 	// bind address, port, or model are refused so the loopback contract holds.
@@ -104,9 +106,6 @@ func BuildStartPlan(config ServerConfig) (StartPlan, error) {
 		RuntimeTag:     strings.TrimSpace(config.RuntimeTag),
 		RuntimeVariant: strings.TrimSpace(config.RuntimeVariant),
 	}
-	if plan.RuntimeTag == "" {
-		plan.RuntimeTag = ReleaseTag
-	}
 	if plan.RuntimeVariant == "" {
 		plan.RuntimeVariant = "cpu"
 	}
@@ -114,6 +113,8 @@ func BuildStartPlan(config ServerConfig) (StartPlan, error) {
 	if err != nil {
 		return StartPlan{}, err
 	}
+	plan.RuntimeVariant = variant.Name
+	plan.RuntimeTag = runtimeTagForVariant(config.RuntimeTag, &variant)
 	host, err := ValidateHost(config.Host)
 	if err != nil {
 		return StartPlan{}, err
@@ -312,6 +313,8 @@ func NewServer(config ServerConfig) (*Server, error) {
 		Host:           plan.Host,
 		Port:           plan.Port,
 		CtxSize:        plan.CtxSize,
+		GPULayers:      plan.GPULayers,
+		GPULayersSet:   true,
 		ExtraArgs:      config.ExtraArgs,
 		Options:        preflightOptions,
 	})

@@ -33,31 +33,34 @@ type ChatFunc func(ctx context.Context, args []string, stdin io.Reader, stdout, 
 
 // Options configures one benchmark run.
 type Options struct {
-	TasksPath   string
-	OutDir      string
-	WorkDir     string
-	Only        []string
-	Categories  []string
-	Mock        bool
-	LocalModel  string
-	LocalCache  string
-	CtxSize     int
-	Threads     int
-	Variant     string
-	GPULayers   int
-	Temp        float64
-	Seed        int
-	Effort      string
-	MaxTokens   int
-	MaxTurns    int
-	TimeoutSec  int
-	BaseURL     string
-	Model       string
-	Provider    string
-	AllowRemote bool
-	RunID       string
-	Chat        ChatFunc
-	Progress    io.Writer
+	TasksPath  string
+	OutDir     string
+	WorkDir    string
+	Only       []string
+	Categories []string
+	Mock       bool
+	LocalModel string
+	LocalCache string
+	CtxSize    int
+	Threads    int
+	Variant    string
+	GPULayers  int
+	// GPULayersSet distinguishes an explicit --gpu-layers 0 from "not supplied"
+	// (a CUDA variant then defaults to all layers offloaded).
+	GPULayersSet bool
+	Temp         float64
+	Seed         int
+	Effort       string
+	MaxTokens    int
+	MaxTurns     int
+	TimeoutSec   int
+	BaseURL      string
+	Model        string
+	Provider     string
+	AllowRemote  bool
+	RunID        string
+	Chat         ChatFunc
+	Progress     io.Writer
 }
 
 // UsageError is a benchmark usage/configuration error (CLI exit code 2).
@@ -303,7 +306,7 @@ func resolveMode(opts Options) (string, error) {
 		return "", Usagef("bench: --mock, --local-model, and --base-url are mutually exclusive")
 	}
 	if opts.Mock {
-		if opts.CtxSize != 0 || opts.Threads != 0 || strings.TrimSpace(opts.Variant) != "" || opts.GPULayers != 0 {
+		if opts.CtxSize != 0 || opts.Threads != 0 || strings.TrimSpace(opts.Variant) != "" || opts.GPULayers != 0 || opts.GPULayersSet {
 			return "", Usagef("bench: --ctx/--threads/--variant/--gpu-layers only apply to --local-model")
 		}
 		return "mock", nil
@@ -326,6 +329,29 @@ func resolveMode(opts Options) (string, error) {
 		}
 	}
 	return "remote", nil
+}
+
+// resolveLocalRuntime validates the local bench runtime choice and resolves its
+// release tag and -ngl default: a CUDA variant without --gpu-layers offloads
+// every layer (local.DefaultGPULayers), while the PrismML fork variants use the
+// fork's own pinned tag. An explicit --gpu-layers 0 stays CPU-resident.
+func resolveLocalRuntime(opts Options) (local.RuntimeVariant, int, error) {
+	variantName := strings.TrimSpace(opts.Variant)
+	if variantName == "" {
+		variantName = "cpu"
+	}
+	variant, err := local.LookupRuntimeVariant(variantName)
+	if err != nil {
+		return local.RuntimeVariant{}, 0, err
+	}
+	if opts.GPULayers < 0 {
+		return local.RuntimeVariant{}, 0, Usagef("bench: --gpu-layers must not be negative")
+	}
+	gpuLayers := opts.GPULayers
+	if !opts.GPULayersSet && opts.GPULayers == 0 && variant.GPU {
+		gpuLayers = local.DefaultGPULayers
+	}
+	return variant, gpuLayers, nil
 }
 
 // selectTasks applies --only and --categories while keeping suite order.
@@ -416,22 +442,19 @@ func startProvider(ctx context.Context, mode string, suite *Suite, opts Options,
 		if opts.Threads < 0 {
 			return nil, Usagef("bench: --threads must not be negative")
 		}
-		variantName := strings.TrimSpace(opts.Variant)
-		if variantName == "" {
-			variantName = "cpu"
-		}
-		if opts.GPULayers < 0 {
-			return nil, Usagef("bench: --gpu-layers must not be negative")
+		variant, gpuLayers, runtimeErr := resolveLocalRuntime(opts)
+		if runtimeErr != nil {
+			return nil, runtimeErr
 		}
 		server, err := local.NewServer(local.ServerConfig{
 			Cache:          cache,
 			ModelSpec:      &spec,
 			CtxSize:        ctxSize,
 			Threads:        opts.Threads,
-			GPULayers:      opts.GPULayers,
+			GPULayers:      gpuLayers,
 			Alias:          opts.LocalModel,
-			RuntimeTag:     local.ReleaseTag,
-			RuntimeVariant: variantName,
+			RuntimeTag:     variant.ResolveTag(""),
+			RuntimeVariant: variant.Name,
 			ExtraArgs:      extra,
 			HealthTimeout:  240 * time.Second,
 		})

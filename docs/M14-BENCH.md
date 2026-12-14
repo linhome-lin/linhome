@@ -689,11 +689,15 @@ The benchmark is built so the next brain is a **command**, not a code change.
 2. Add the candidate GGUF as a preset in `internal/local/registry.go` (size, SHA-256, repo,
    quant, context hint, license) and, for a new engine/quant (e.g. a ternary fork), add the
    runtime variant and its compatibility metadata. `lin local check --model <id>` must pass.
-3. Install the matching runtime variant. Today's registry has the pinned CPU `b13171` build
-   and a registered-but-unpinned `cuda-12.4` variant; `lin bench --variant cuda-12.4
-   --gpu-layers 99` is wired to pass that variant/`-ngl` to the launcher once the CUDA runtime
-   and an NVIDIA GPU exist. The M12 preflight will refuse an incompatible engine/quant or a
-   missing runtime before anything loads.
+   **M16 update:** the discussed GPU tiers are already pinned (`qwen2.5-7b-q5`, `qwen2.5-14b`,
+   `mistral-small-3.2-24b`, `qwen3-30b-a3b`, `llama-3.3-70b`, `llama-3.3-70b-q5`,
+   `ternary-bonsai-2-27b`, `ternary-bonsai-2-27b-q2`) with GGUF-sourced KV geometry.
+3. Install the matching runtime variant. The registry now pins stock CUDA 12.4/13.5 and the
+   PrismML fork CPU/CUDA 12.4 builds (plus cudart companions); `lin bench --variant cuda
+   --gpu-layers 99` is wired to pass that variant/`-ngl` to the launcher and defaults `-ngl` to
+   99. The M12 preflight (now with M16 GPU/VRAM checks) refuses an incompatible engine/quant, an
+   old driver, a wrong GPU architecture, or insufficient VRAM before anything loads. Driver
+   install, runbooks and expected tok/s projections: [GPU-READINESS.md](GPU-READINESS.md).
 4. Verify the exact artifact: `lin local check --model <id> --cache-root <cache>` must pass,
    and record the SHA-256 the report will carry (the launcher re-verifies the file at start).
 

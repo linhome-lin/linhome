@@ -18,7 +18,7 @@ const localUsage = `lin local — local llama.cpp runtime owner (pinned sidecar 
 
 commands:
   list     pinned models and runtime variants, cache state, latest run record
-  check    preflight: disk, RAM, port, live-home, engine/quantization compatibility
+  check    preflight: disk, RAM, GPU/VRAM, port, live-home, engine/quantization compatibility
   fetch    resolve + verify + download a pinned model (and optionally the runtime)
   start    install/verify, start the sidecar on 127.0.0.1, wait for /health, record the PID
   stop     stop only the recorded PID after re-validating its identity
@@ -48,6 +48,13 @@ live-home guards, the RAM floor (weights + KV at -c + runtime overhead + margin)
 the model/runtime engine family, minimum engine build, quantization format and
 required flags, the context window, and the installed llama-server build.
 
+With a CUDA variant (--variant cuda, cuda-12.4, cuda-13.5, prism-cuda-12.4) the
+start phase also probes the NVIDIA GPU (nvidia-smi, with WMI/proc fallback),
+checks the driver floor and compute-capability range, and compares free VRAM
+with the GPU floor (offloaded weights + KV at -c + VRAM overhead + margin). A
+missing GPU is a WARN with the CPU path unaffected; insufficient VRAM is a
+refusal (exit 1). GPULayers defaults to 99 for CUDA variants and 0 for CPU.
+
 options:
   --model <name>        pinned preset (default: smoke)
   --model-path <file>   explicit GGUF path (no pinned-size check when no preset is named)
@@ -57,9 +64,12 @@ options:
   --sha256 <hex>        expected LFS SHA-256 for a custom model
   --size <bytes>        expected size for a custom model
   --exe <file>          explicit llama-server executable to check
-  --variant <name>      runtime variant (default: cpu)
-  --release-tag <tag>   llama.cpp release tag (default: b13171)
+  --variant <name>      cpu, cuda-12.4 (alias cuda), cuda-13.5, prism-cpu, prism-cuda-12.4
+                        (default: cpu)
+  --release-tag <tag>   llama.cpp release tag (default: the variant tag: b13171 or
+                        prism-b12368-cefef7c)
   --ctx <n>             context size to check (default: the preset hint)
+  --gpu-layers <n>      -ngl value to check (default: 0 for cpu, 99 for CUDA variants)
   --port <n>            loopback port to check (default: ephemeral)
   --phase <phase>       fetch, start, or all (default: all)
   --allow-unpinned      allow an artifact without a published checksum
@@ -86,8 +96,10 @@ options:
   --sha256 <hex>        expected LFS SHA-256 for a custom model
   --size <bytes>        expected size for a custom model
   --runtime             also install the pinned llama-server build
-  --variant <name>      runtime variant (default: cpu; cuda-12.4 is documented, unpinned)
-  --release-tag <tag>   llama.cpp release tag (default: b13171)
+  --variant <name>      cpu, cuda-12.4 (alias cuda), cuda-13.5, prism-cpu, prism-cuda-12.4
+                        (default: cpu); CUDA variants also fetch the cudart DLL archive
+  --release-tag <tag>   llama.cpp release tag (default: the variant tag: b13171 or
+                        prism-b12368-cefef7c)
   --offline             no network: trust only the pinned identity and the cache
   --dry-run             print the plan; no network and no writes
   --force               re-download even when the cache holds a verified file
@@ -109,10 +121,13 @@ options:
   --port <n>            loopback port (default: an ephemeral free port)
   --ctx <n>             context size (default: the preset hint, else 8192)
   --threads <n>         llama-server threads (default: logical processors)
-  --gpu-layers <n>      -ngl value (default: 0; a CUDA build uses 99)
+  --gpu-layers <n>      -ngl value (default: 0 for cpu, 99 for CUDA variants; 0 keeps
+                        weights/KV in RAM; a partial count requests partial offload)
   --alias <id>          model alias reported by /v1/models (default: local-model)
-  --variant <name>      runtime variant (default: cpu)
-  --release-tag <tag>   llama.cpp release tag (default: b13171)
+  --variant <name>      cpu, cuda-12.4 (alias cuda), cuda-13.5, prism-cpu, prism-cuda-12.4
+                        (default: cpu)
+  --release-tag <tag>   llama.cpp release tag (default: the variant tag: b13171 or
+                        prism-b12368-cefef7c)
   --timeout <seconds>   health wait budget (default: 180)
   --offline             no network: only cached artifacts are usable
   --no-download         refuse to fetch a missing artifact
@@ -231,26 +246,42 @@ func runLocalList(args []string, stdout, stderr io.Writer) int {
 		return localFail(stderr, err)
 	}
 	type modelState struct {
-		Name    string  `json:"name"`
-		Repo    string  `json:"repo"`
-		File    string  `json:"file"`
-		Path    string  `json:"path"`
-		Size    int64   `json:"size"`
-		SHA256  string  `json:"sha256"`
-		Quant   string  `json:"quant,omitempty"`
-		ParamsB float64 `json:"paramsB,omitempty"`
-		CtxHint int     `json:"ctxHint,omitempty"`
-		Status  string  `json:"status"`
-		Present bool    `json:"present"`
-		Note    string  `json:"note,omitempty"`
+		Name            string  `json:"name"`
+		Repo            string  `json:"repo"`
+		File            string  `json:"file"`
+		Path            string  `json:"path"`
+		Size            int64   `json:"size"`
+		SHA256          string  `json:"sha256"`
+		Quant           string  `json:"quant,omitempty"`
+		ParamsB         float64 `json:"paramsB,omitempty"`
+		CtxHint         int     `json:"ctxHint,omitempty"`
+		Engine          string  `json:"engine,omitempty"`
+		MinEngineTag    string  `json:"minEngineTag,omitempty"`
+		MaxCtx          int     `json:"maxCtx,omitempty"`
+		Layers          int     `json:"layers,omitempty"`
+		KVLayers        int     `json:"kvLayers,omitempty"`
+		KVHeads         int     `json:"kvHeads,omitempty"`
+		HeadDim         int     `json:"headDim,omitempty"`
+		KVBytesPerToken int64   `json:"kvBytesPerToken,omitempty"`
+		GeometrySource  string  `json:"geometrySource,omitempty"`
+		KVEstimated     bool    `json:"kvEstimated,omitempty"`
+		License         string  `json:"license,omitempty"`
+		Status          string  `json:"status"`
+		Present         bool    `json:"present"`
+		Note            string  `json:"note,omitempty"`
 	}
 	type runtimeState struct {
-		Variant   string `json:"variant"`
-		Asset     string `json:"asset"`
-		Path      string `json:"path"`
-		Pinned    bool   `json:"pinned"`
-		Status    string `json:"status"`
-		Installed bool   `json:"installed"`
+		Variant        string   `json:"variant"`
+		Tag            string   `json:"tag"`
+		Engine         string   `json:"engine,omitempty"`
+		Asset          string   `json:"asset"`
+		CompanionAsset string   `json:"companionAsset,omitempty"`
+		GPU            bool     `json:"gpu,omitempty"`
+		Formats        []string `json:"supportedFormats,omitempty"`
+		Path           string   `json:"path"`
+		Pinned         bool     `json:"pinned"`
+		Status         string   `json:"status"`
+		Installed      bool     `json:"installed"`
 	}
 	output := struct {
 		CacheRoot string         `json:"cacheRoot"`
@@ -263,6 +294,10 @@ func runLocalList(args []string, stdout, stderr io.Writer) int {
 			Name: model.Name, Repo: model.Repo, File: model.File,
 			Path: cache.ModelPath(model), Size: model.Size, SHA256: model.SHA256,
 			Quant: model.Quant, ParamsB: model.ParamsB, CtxHint: model.CtxHint, Note: model.Comment,
+			Engine: model.Engine, MinEngineTag: model.MinEngineTag, MaxCtx: model.MaxCtx,
+			Layers: model.Layers, KVLayers: model.KVLayers, KVHeads: model.KVHeads, HeadDim: model.HeadDim,
+			KVBytesPerToken: model.KVBytesPerToken(), GeometrySource: model.GeometrySource,
+			KVEstimated: model.GeometrySource == local.GeometryEstimated, License: model.License,
 		}
 		if info, statErr := os.Stat(state.Path); statErr == nil {
 			state.Present = true
@@ -277,11 +312,18 @@ func runLocalList(args []string, stdout, stderr io.Writer) int {
 		output.Models = append(output.Models, state)
 	}
 	for _, variant := range local.RuntimeVariants() {
-		exe := cache.ServerExe(local.ReleaseTag, variant.Name)
-		state := runtimeState{Variant: variant.Name, Asset: variant.AssetName, Path: exe, Pinned: variant.Pinned}
-		if _, statErr := os.Stat(exe); statErr == nil {
+		tag := variant.ResolveTag("")
+		exe := cache.ServerExe(tag, variant.Name)
+		state := runtimeState{
+			Variant: variant.Name, Tag: tag, Engine: variant.Engine, Asset: variant.AssetName,
+			CompanionAsset: variant.CompanionAssetName, GPU: variant.GPU,
+			Formats: variant.SupportedFormats, Path: exe, Pinned: variant.Pinned,
+		}
+		if local.RuntimeInstalled(cache, tag, variant) {
 			state.Installed = true
 			state.Status = "INSTALLED"
+		} else if _, statErr := os.Stat(exe); statErr == nil {
+			state.Status = "INCOMPLETE"
 		} else {
 			state.Status = "MISSING"
 		}
@@ -366,6 +408,7 @@ func runLocalCheck(args []string, stdout, stderr io.Writer) int {
 		"variant":        {kind: flagValue},
 		"release-tag":    {kind: flagValue},
 		"ctx":            {kind: flagValue},
+		"gpu-layers":     {kind: flagValue},
 		"port":           {kind: flagValue},
 		"phase":          {kind: flagValue},
 		"allow-unpinned": {kind: flagBool},
@@ -408,11 +451,16 @@ func runLocalCheck(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return localFail(stderr, err)
 	}
+	resolvedTag := variant.ResolveTag(flags.values["release-tag"])
 	extraArgs, err := local.ValidateExtraArgs(flags.positional)
 	if err != nil {
 		return localFail(stderr, err)
 	}
 	ctxSize, err := localOptionalInt("--ctx", flags.values["ctx"])
+	if err != nil {
+		return localFail(stderr, err)
+	}
+	gpuLayers, gpuLayersSet, err := localGPULayers(flags)
 	if err != nil {
 		return localFail(stderr, err)
 	}
@@ -426,10 +474,12 @@ func runLocalCheck(args []string, stdout, stderr io.Writer) int {
 		Model:          modelSpec,
 		ModelPath:      modelPath,
 		RuntimeVariant: &variant,
-		RuntimeTag:     flags.values["release-tag"],
+		RuntimeTag:     resolvedTag,
 		ServerExe:      strings.TrimSpace(flags.values["exe"]),
 		Port:           port,
 		CtxSize:        ctxSize,
+		GPULayers:      gpuLayers,
+		GPULayersSet:   gpuLayersSet,
 		ExtraArgs:      extraArgs,
 		AllowUnpinned:  flags.bools["allow-unpinned"],
 		Options:        local.PreflightOptions{VerifyDigest: true},
@@ -464,6 +514,10 @@ func runLocalCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	printField(stdout, "cache-root", cache.Root())
 	printField(stdout, "phase", string(report.Phase))
+	printField(stdout, "runtime-variant", report.RuntimeVariant)
+	if report.GPULayers > 0 || flags.values["gpu-layers"] != "" {
+		printField(stdout, "gpu-layers", strconv.Itoa(report.GPULayers))
+	}
 	if modelSpec != nil {
 		printField(stdout, "model", modelSpec.Name)
 	}
@@ -568,6 +622,7 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 	// Resolve the runtime variant before the fetch so the fetch-phase preflight
 	// can count the runtime archive in the free-disk requirement.
 	var runtimeVariant *local.RuntimeVariant
+	resolvedTag := strings.TrimSpace(flags.values["release-tag"])
 	if flags.bools["runtime"] {
 		variantName := flags.values["variant"]
 		if variantName == "" {
@@ -578,6 +633,7 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 			return localFail(stderr, variantErr)
 		}
 		runtimeVariant = &variant
+		resolvedTag = variant.ResolveTag(flags.values["release-tag"])
 	}
 	progress := newLocalProgress(stderr)
 	fetchOptions := local.FetchOptions{
@@ -588,7 +644,7 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 		AllowUnpinned:  flags.bools["allow-unpinned"],
 		Progress:       progress.report,
 		RuntimeVariant: runtimeVariant,
-		RuntimeTag:     flags.values["release-tag"],
+		RuntimeTag:     resolvedTag,
 	}
 	result, err := local.FetchModel(context.Background(), modelSpec, fetchOptions)
 	if err != nil {
@@ -598,14 +654,15 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 	if runtimeVariant != nil {
 		if flags.bools["dry-run"] {
 			runtimeResult = &local.RuntimeInstall{
-				ReleaseTag: local.ReleaseTag, Variant: runtimeVariant.Name, Asset: runtimeVariant.AssetName,
-				URL: runtimeVariant.DownloadURL(flags.values["release-tag"]), Path: cache.ServerExe(local.ReleaseTag, runtimeVariant.Name),
-				Status: "DRY-RUN",
+				ReleaseTag: resolvedTag, Variant: runtimeVariant.Name, Asset: runtimeVariant.AssetName,
+				URL: runtimeVariant.DownloadURL(resolvedTag), CompanionAsset: runtimeVariant.CompanionAssetName,
+				CompanionURL: runtimeVariant.CompanionDownloadURL(resolvedTag),
+				Path:         cache.ServerExe(resolvedTag, runtimeVariant.Name), Status: "DRY-RUN",
 			}
 		} else {
 			install, installErr := local.InstallRuntime(context.Background(), *runtimeVariant, local.InstallOptions{
 				Cache:         cache,
-				Tag:           flags.values["release-tag"],
+				Tag:           resolvedTag,
 				NoDownload:    flags.bools["offline"],
 				Force:         flags.bools["force"],
 				AllowUnpinned: flags.bools["allow-unpinned"],
@@ -638,6 +695,10 @@ func runLocalFetch(args []string, stdout, stderr io.Writer) int {
 		printField(stdout, "runtime", runtimeResult.Path)
 		printField(stdout, "runtime-asset", runtimeResult.Asset)
 		printField(stdout, "runtime-zip-sha256", runtimeResult.ZipSHA256)
+		if runtimeResult.CompanionAsset != "" {
+			printField(stdout, "runtime-companion", runtimeResult.CompanionAsset)
+			printField(stdout, "runtime-companion-sha256", runtimeResult.CompanionZipSHA256)
+		}
 		printField(stdout, "runtime-status", runtimeResult.Status)
 	}
 	if usage, usageErr := cache.Usage(); usageErr == nil {
@@ -746,7 +807,7 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return localFail(stderr, err)
 	}
-	gpuLayers, err := localOptionalInt("--gpu-layers", flags.values["gpu-layers"])
+	gpuLayers, gpuLayersSet, err := localGPULayers(flags)
 	if err != nil {
 		return localFail(stderr, err)
 	}
@@ -758,9 +819,13 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return localFail(stderr, err)
 	}
+	if !gpuLayersSet && variant.GPU {
+		gpuLayers = local.DefaultGPULayers
+	}
+	resolvedTag := variant.ResolveTag(flags.values["release-tag"])
 	plannedExe := strings.TrimSpace(flags.values["exe"])
 	if plannedExe == "" {
-		plannedExe = cache.ServerExe(flags.values["release-tag"], variant.Name)
+		plannedExe = cache.ServerExe(resolvedTag, variant.Name)
 	}
 	plannedModelPath := modelPath
 	if plannedModelPath == "" && modelSpec != nil {
@@ -775,10 +840,12 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 		Model:          modelSpec,
 		ModelPath:      plannedModelPath,
 		RuntimeVariant: &variant,
-		RuntimeTag:     flags.values["release-tag"],
+		RuntimeTag:     resolvedTag,
 		ServerExe:      plannedExe,
 		Port:           port,
 		CtxSize:        ctxSize,
+		GPULayers:      gpuLayers,
+		GPULayersSet:   true,
 		ExtraArgs:      extraArgs,
 		Options:        local.PreflightOptions{SkipVersionProbe: flags.bools["dry-run"]},
 	})
@@ -798,7 +865,7 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 			}
 			if strings.TrimSpace(flags.values["exe"]) == "" {
 				fetchOptions.RuntimeVariant = &variant
-				fetchOptions.RuntimeTag = flags.values["release-tag"]
+				fetchOptions.RuntimeTag = resolvedTag
 			}
 			fetched, fetchErr := local.FetchModel(context.Background(), *modelSpec, fetchOptions)
 			if fetchErr != nil {
@@ -815,7 +882,7 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 	if !flags.bools["dry-run"] && strings.TrimSpace(flags.values["exe"]) == "" {
 		installed, installErr := local.InstallRuntime(context.Background(), variant, local.InstallOptions{
 			Cache:         cache,
-			Tag:           flags.values["release-tag"],
+			Tag:           resolvedTag,
 			NoDownload:    flags.bools["no-download"] || flags.bools["offline"],
 			AllowUnpinned: flags.bools["allow-unpinned"],
 			Progress:      newLocalProgress(stderr).report,
@@ -835,8 +902,8 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 		Threads:        threads,
 		GPULayers:      gpuLayers,
 		Alias:          flags.values["alias"],
-		RuntimeTag:     flags.values["release-tag"],
-		RuntimeVariant: flags.values["variant"],
+		RuntimeTag:     resolvedTag,
+		RuntimeVariant: variant.Name,
 		ExtraArgs:      extraArgs,
 		HealthTimeout:  budget,
 	}
@@ -854,6 +921,7 @@ func runLocalStart(args []string, stdout, stderr io.Writer) int {
 		}
 		printField(stdout, "server", plan.ServerExe)
 		printField(stdout, "server-present", strconv.FormatBool(plan.ServerPresent))
+		printField(stdout, "variant", plan.RuntimeVariant)
 		printField(stdout, "model", plan.ModelPath)
 		printField(stdout, "model-present", strconv.FormatBool(plan.ModelPresent))
 		printField(stdout, "model-sha256", plan.ModelSHA256)
@@ -1165,6 +1233,20 @@ func localOptionalInt(name, value string) (int, error) {
 		return 0, journal.Usagef("option %s must be a non-negative integer (got %q)", name, value)
 	}
 	return number, nil
+}
+
+// localGPULayers parses --gpu-layers and reports whether the operator supplied
+// it, so a CUDA variant can default to 99 while an explicit 0 stays CPU-resident.
+func localGPULayers(flags *parsedFlags) (int, bool, error) {
+	value, present := flags.values["gpu-layers"]
+	if !present || strings.TrimSpace(value) == "" {
+		return 0, false, nil
+	}
+	layers, err := localOptionalInt("--gpu-layers", value)
+	if err != nil {
+		return 0, false, err
+	}
+	return layers, true, nil
 }
 
 // localParsedSeconds parses an optional positive seconds flag into a duration.
