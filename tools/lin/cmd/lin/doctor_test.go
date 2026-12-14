@@ -160,7 +160,7 @@ func TestDoctorCLIHumanAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatalf("parse doctor json: %v", err)
 	}
-	if report.Tool != doctor.ToolName || report.Version != "0.13.0" || report.Result != doctor.ResultReady || !report.ReadOnly {
+	if report.Tool != doctor.ToolName || report.Version != "0.14.0" || report.Result != doctor.ResultReady || !report.ReadOnly {
 		t.Fatalf("report identity = tool=%q version=%q result=%q readOnly=%t", report.Tool, report.Version, report.Result, report.ReadOnly)
 	}
 	if report.Readiness < 90 {

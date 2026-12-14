@@ -1,12 +1,13 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
 M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-route context
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
 the local window, the M12 local-runtime preflight/compatibility checks, the M13
-migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-migration`) and
-M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`; tool version `0.13.0`):
+migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-migration`),
+M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), and the M18 home/worker
+process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`; tool version `0.14.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -127,6 +128,17 @@ M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`; tool version
   content-aware failover and fork preservation, and 2-of-3 (configurable) Shamir node-key
   backup/recovery — still a file-transport lab prototype. Evidence, threat model and limits:
   [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md).
+- **M18 — home/worker process boundary.** The home process (line, memory, journals, keys,
+  DSH home) stays the minimal trusted core; delegated work runs in a separate, disposable,
+  untrusted worker process with its own temp work dir, scrubbed environment, fake HOME/TEMP,
+  per-task token and budgets. `lin dispatch` (home side) creates `task.json`, copies explicit
+  inputs, spawns the worker, enforces the wall-clock timeout (process-tree kill) and size caps,
+  verifies the outbox manifest/hashes/task binding, prints sanitized output, and never writes
+  worker output into memory/journals/keys; `--adopt` only copies verified artifacts into a
+  reviewed inbox marked pending review. `lin worker run` (child side) executes one allowlisted
+  harness (built-in mock ops, allowlisted `exec`, or the offline-tested `dsh-headless` adapter)
+  and writes `result.json` + `manifest.json`. Design, threat model, evidence and limits:
+  [docs/M18-WORKER.md](../../docs/M18-WORKER.md); drill: [`tools/m18/`](../m18/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -188,6 +200,8 @@ lin tui [options]
 lin compact --session-id <id> [options]
 lin local <list|check|fetch|start|stop|status|test> [options]
 lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
+lin worker run --work <work-dir> [--allow <name=path>]... [--json]
+lin dispatch [options]
 lin version
 ```
 
@@ -1177,6 +1191,91 @@ is snapshotted under a quiescent-home expectation; journal headers keep the orig
 `cwd`; bundle caps are 64 MiB/file, 256 MiB total, 10,000 files (no streaming). See
 [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md) §6 for the complete list.
 
+## M18: the home/worker process boundary
+
+M18 makes the boundary between the **home** (the line: memory, journals, keys, DSH home) and
+**delegated work** a process and environment boundary. The home is the minimal trusted core;
+a worker is a disposable, untrusted hand. Full design, protocol, threat model, evidence and
+limits: [docs/M18-WORKER.md](../../docs/M18-WORKER.md). The offline drill harness is
+[`tools/m18/`](../m18/README.md).
+
+```powershell
+# home side: create a temp work dir + task.json, spawn the worker with a clean env and
+# per-task token, enforce timeout/budgets, verify the manifest/hashes/binding, print sanitized
+# output (the result is untrusted; nothing is written to memory/journal/keys)
+lin dispatch --task "hello M18" --mock-op echo --work-root <dir>
+
+# optional: copy ONE verified artifact into the reviewed inbox (pending review; never overwritten)
+lin dispatch --task "write a report" --mock-op artifact --work-root <dir> `
+             --adopt artifacts/report.txt --inbox <inbox>
+
+# allowlisted exec harness (a mock worker binary in the drill) or the offline-tested DSH adapter
+lin dispatch --task "exec task" --harness exec --program mock --allow mock=<mock.exe> `
+             --arg=--mode --arg=artifact
+lin dispatch --task "say hi" --harness dsh-headless --dsh-bin <dsh> --profile headless --timeout 2m
+
+# child side (normally started by dispatch; it refuses a home-like environment / home work dir)
+lin worker run --work <work-dir> [--allow <name=path>]... [--json]
+```
+
+What M18 proves (offline; `internal/worker` + `cmd/lin/worker_cli_test.go` — 29 + 9 test
+functions, 109 + 45 cases incl. subtests — plus the [`tools/m18`](../m18/README.md) drill;
+full run **109 checks passed, 0 failed**):
+
+- **Separate process, scrubbed environment.** `lin dispatch` builds the worker environment from
+  an allowlist (system variables only; system-only `PATH`; disposable fake HOME/USERPROFILE/
+  TEMP inside the work dir; `LIN_WORKER_*`; per-task token), never copying `DSH_HOME`, provider
+  keys, `DSH_*` tooling or the home environment. The worker audits its own env and refuses
+  anything else; the harness gets a second rebuilt env with no token and (for `dsh-headless`)
+  a disposable `DSH_HOME` under `<work>/work/dsh-home`. The env-probe/env-dump/home-read tests
+  and drill prove the sentinel home's path, secret, `DSH_HOME` and provider key never reach the
+  worker, and that every home-read attempt fails.
+- **Home paths are fenced.** Work root, reviewed inbox, inputs and task/arg/worker-arg strings
+  may not name a live-home fence (`DSH_HOME`, `~/.dsh`, `C:\Linhome\home`, `C:\Linhome`), after
+  symlink resolution; inputs are explicit regular-file copies with hashes; the worker re-refuses
+  a work dir in a fence and a task naming a home path; an outbox or manifest symlink/traversal
+  is refused. The sentinel home is byte-identical after every scenario.
+- **Auth: per-task token + binding.** 32 random bytes; SHA-256 in `task.json`/`result.json`; the
+  plaintext lives only in the worker env; constant-time checks on both sides; env path/task-id
+  bindings; wrong token/task are refusals (exit 4). The harness never receives it. The token
+  binds a result to one dispatch; it is not a signature, and the result is still untrusted.
+- **Untrusted result handling.** Before any result is shown, the home verifies the complete
+  outbox: `manifest.json` lists every file with size + SHA-256 (missing/extra/altered/traversal/
+  symlink rejected), `result.json` is strict JSON bound to the task/token, stdout/stderr/artifact
+  refs and artifact sets agree with the manifest, all budgets hold, and the worker exit code is
+  consistent with the result status. Human output is sanitized (no raw ESC/newline/control
+  bytes); JSON escapes them. Rejections exit 3 (data), refusals 4, failed/timed-out/crashed 1.
+- **Home writes nothing from the worker into memory/journal/keys.** `lin dispatch` writes only
+  its work dir (kept as evidence; `--cleanup` removes on success) and, with `--adopt`, the
+  reviewed inbox: `<inbox>/<task-id>/<artifact>` + `adoption.json` (`pending-review`,
+  `untrusted-worker-artifact`, manifest/result hashes). A root-snapshot test proves only those
+  two locations change and no `memory.sqlite3`/session journal is created under work root or
+  inbox. Adoption never overwrites; a changed artifact is refused.
+- **Timeout and runaway-work bounds.** Hard wall-clock timeout (default 30 s, max 10 min) kills
+  the process tree (`taskkill /T /F`; Unix process group), accepts no result and keeps evidence;
+  the tree test verifies both the fake worker and its grandchild die. Output/artifact/total/count
+  budgets are enforced by the worker and re-enforced by the home; oversize stdout is captured at
+  exactly the cap; over-budget artifacts are cleaned so a failed result stays verifiable; the
+  worker's own diagnostics are truncated at 64 KiB and never trusted as result data.
+- **Allowlisted harnesses and an offline DSH-headless adapter.** `exec` resolves `--program`
+  only through `--allow` (unallowlisted is refused); the harness runs in `<work>/work`, gets the
+  prompt on stdin, writes artifacts under `$LIN_WORKER_ARTIFACTS`, and its stdout/stderr are
+  captured under budgets. `dsh-headless` runs `dsh --profile <headless> --json -` with prompt on
+  stdin and a disposable `DSH_HOME` inside the work dir, captures the raw JSON event stream as
+  `artifacts/dsh-output.jsonl` (opaque untrusted data; not interpreted), and leaves the home's
+  `DSH_HOME` untouched. Tests use the offline fake `dsh` in `linworkermock`; no live DSH runs.
+
+Honest limits: this is a protocol + process boundary, **not an OS sandbox**. The worker runs as
+the same OS user and could still read a home file whose path it knows; the fences prevent
+passing, env-discovering and accidentally overlapping home paths. There is no CPU/RAM/PID/disk/
+network limit, no Job Object/cgroup/AppContainer/container, and a detached process can escape the
+tree kill. The token is not a signature and the manifest proves consistency, not truth; review
+remains human/home work. DSH-headless is offline-tested only and needs a provisioned worker
+profile, a scoped model route (no home keys), flag/event verification and a permission-policy
+decision for a live run. It is one-shot: no continuable subagent, background job, queue or
+resumption. Work dirs/outboxes/inboxes are not replicated by M15/M17; only home-reviewed writes
+become line content. See [docs/M18-WORKER.md](../../docs/M18-WORKER.md) §5.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1211,10 +1310,14 @@ and honest limits are in [docs/DISTRIBUTED-LINE.md](../../docs/DISTRIBUTED-LINE.
 1 (`lin node checkpoint --replicate`, `lin node content list|verify|restore`, `lin node key
 backup|restore`) adds encrypted content replication bound to signed checkpoints and node-key
 backup/recovery on branch `lin/m17-stage1` — evidence, threat model and limits in
-[docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). Still
+[docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). M18 adds the home/worker process boundary
+(`lin dispatch`, `lin worker run`, reviewed inbox) on branch `lin/m18-worker` — evidence, threat
+model and limits in [docs/M18-WORKER.md](../../docs/M18-WORKER.md); its worker is one-shot and
+is not a delegation engine. Still
 open: interactive approvals (and a permission-policy switcher), mouse support,
 images/attachments and Markdown rendering, `/fork` branching, background
-jobs/schedules/subagents, the Lead-session tool surface (`vs_*`, `apply_patch`, free shell /
+jobs/schedules/subagents (a continuable subagent/job engine, catalog and supervision are still
+missing), the Lead-session tool surface (`vs_*`, `apply_patch`, free shell /
 external workspaces), account-route auth, the live shared-home soak (a browser opening the
 session in the real web UI against a shared home), and everything M15/M17 left for later: real
 network/gossip transports, threshold/quorum certificates, membership revocation/rotation,
@@ -1414,6 +1517,11 @@ go test ./internal/node -run 'TestContent|TestKey|TestMemorySnapshot' -v
 go test ./cmd/lin -run 'TestNodeCLIContent|TestNodeCLIKey|TestNodeCLIUsage' -v
 powershell -File ..\m17\run-m17-drill.ps1          # full drills + DSH reader/UI + M4 web drill
 powershell -File ..\m17\run-m17-drill.ps1 -Only failover -SkipWeb -SkipDshHarness
+
+# M18: home/worker process boundary (offline, temp dirs only; real lin + mock worker built in TestMain)
+go test ./internal/worker -v
+go test ./cmd/lin -run 'TestWorker|TestDispatch' -v
+powershell -File ..\m18\run-m18-drill.ps1          # 109 checks: fences, env scrub, tree kill, untrusted outboxes, adopt, DSH adapter
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -1520,6 +1628,7 @@ tools/lin/
                                exit codes, reports
   cmd/linmock/                 offline loopback Messages endpoint for drills (dev helper;
                                scripts: tool-then-text, memory-then-text, text-only)
+  cmd/linworkermock/           M18 mock worker / allowlisted harness / offline fake dsh (dev helper)
   internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
                                v4 writer, Windows named-semaphore / POSIX flock lease, layout
   internal/gateway/            DeepSeek Messages wire client: request projection, SSE parser,
@@ -1545,6 +1654,9 @@ tools/lin/
                                per-author logs, TTL lease/epochs, signed checkpoints, fork/fault
                                detection, encrypted content bundles + manifest/restore/verify,
                                content-bound sync, Shamir node-key backup/recovery
+  internal/worker/             M18 home/worker boundary: task/result/manifest protocol, env
+                               scrub + audit, live-home fences, worker run (mock/exec/dsh-headless),
+                               outbox validation, dispatch timeout/tree kill, reviewed-inbox adoption
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```

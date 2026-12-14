@@ -46,7 +46,14 @@ import (
 // replication bound to signed checkpoints (`lin node checkpoint --replicate`,
 // `lin node content ...`) and threshold key backup/recovery (`lin node key ...`);
 // no v4 journal change (see docs/M17-STAGE1.md).
-const Version = "0.13.0"
+// 0.14.0 (M18) adds the home/worker process boundary: a disposable untrusted
+// worker (`lin worker run`) runs one allowlisted bounded task in a scrubbed
+// environment and returns a hashed outbox; the home (`lin dispatch`) validates
+// every file, enforces timeout/size budgets and kills the process tree, never
+// writes worker output into memory/journals/keys, and can copy verified
+// artifacts only into a reviewed inbox; no v4 journal change (see
+// docs/M18-WORKER.md).
+const Version = "0.14.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.
