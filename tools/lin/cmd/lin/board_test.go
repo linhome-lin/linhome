@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/linhome/lin/internal/board"
+	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/testfixture"
 )
 
 // clearBoardEnv keeps a test independent from any board state/home in the
@@ -61,7 +63,7 @@ func TestBoardHelpAndRootUsage(t *testing.T) {
 		t.Fatalf("root help: code=%d\n%s", code, helpOut.String())
 	}
 	code = runWithInput([]string{"version"}, strings.NewReader(""), &versionOut, &versionErr)
-	if code != exitOK || strings.TrimSpace(versionOut.String()) != "lin 0.15.0" {
+	if code != exitOK || strings.TrimSpace(versionOut.String()) != "lin 0.16.0" {
 		t.Fatalf("version: code=%d stdout=%q", code, versionOut.String())
 	}
 
@@ -72,6 +74,7 @@ func TestBoardHelpAndRootUsage(t *testing.T) {
 	for _, want := range []string{
 		"lin board status", "note add", "task set", "busy", "free", "worklog add",
 		"context set", "brain set", "--state", "--home", "LIN_BOARD_STATE",
+		"context clear", "--live", "--session", "read-only journal observation",
 		"Окно для тебя", "Окно для меня", "TUI keys", "exit codes",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -114,6 +117,10 @@ func TestBoardHelpAndRootUsage(t *testing.T) {
 		{"busy", "--until", "25:00"},
 		{"busy", "positional"},
 		{"free", "positional"},
+		{"status", "--session", "session-1"},
+		{"--session", "session-1"},
+		{"task", "set", "x", "--live"},
+		{"context", "clear", "extra"},
 	} {
 		code, _, stderr := boardCLI(t, bad...)
 		if code != exitUsage {
@@ -641,5 +648,566 @@ func TestBoardBrokenStateExitCodeAndTUIHelp(t *testing.T) {
 	code, _, stderr = boardCLI(t, "unexpected", "argument")
 	if code != exitUsage || !strings.Contains(stderr, "unknown command") {
 		t.Fatalf("positional before TUI: code=%d stderr=%q", code, stderr)
+	}
+}
+
+const boardLiveProject = "--D-lin-workshop-home-workspace--"
+
+// writeBoardLiveJournal writes one v4 journal under
+// <home>/sessions/<project>/<sessionID>/session.v4.jsonl.zstd.
+func writeBoardLiveJournal(t *testing.T, home, sessionID string, createdAtMs int64, events []string) string {
+	t.Helper()
+	header := testfixture.HeaderFields(sessionID)
+	header["createdAt"] = createdAtMs
+	header["cwd"] = `D:\lin-workshop\home\workspace`
+	header["agentPreset"] = "standard"
+	data, err := testfixture.ZstdJournal(testfixture.RawRecord(header), events, 2, 2)
+	if err != nil {
+		t.Fatalf("build live journal: %v", err)
+	}
+	directory := filepath.Join(home, "sessions", boardLiveProject, sessionID)
+	return testfixture.WriteFile(t, directory, journal.LogFilename, data)
+}
+
+// boardLiveEventsAt builds the representative live session relative to base:
+// a completed compaction, a title, an open turn 2 at step 3, a request
+// header/context, billed usage (21,100 prompt tokens against 49,152), and a
+// latest tool call 30 seconds before base.
+func boardLiveEventsAt(base time.Time) []string {
+	at := func(offset time.Duration) int64 { return base.Add(offset).UnixMilli() }
+	return []string{
+		testfixture.EventLine(0, "compaction/start", at(-10*time.Minute), `{"compactionId":"c-1","turn":null}`),
+		testfixture.EventLine(1, "compaction/summary", at(-10*time.Minute+time.Second), `{"compactionId":"c-1"}`),
+		testfixture.EventLine(2, "compaction/end", at(-10*time.Minute+2*time.Second), `{"compactionId":"c-1","turn":null}`),
+		testfixture.EventLine(3, "model/selection", at(-5*time.Minute), `{"provider":"deepseek-official","model":"deepseek-flash","reasoningEffort":"high"}`),
+		testfixture.EventLine(4, "user/message", at(-4*time.Minute), `{"role":"user","content":[{"type":"text","text":"Сделай live-борд"}],"source":{"kind":"user"},"id":"u1"}`),
+		testfixture.EventLine(5, "session/title", at(-4*time.Minute+time.Second), `{"title":"M20 live board","messageSeqs":[4],"source":{"kind":"fallback"}}`),
+		testfixture.EventLine(6, "turn/start", at(-4*time.Minute+2*time.Second), `{"turn":2}`),
+		testfixture.EventLine(7, "step/start", at(-4*time.Minute+3*time.Second), `{"turn":2,"step":3}`),
+		testfixture.EventLine(8, "request/header", at(-4*time.Minute+4*time.Second), `{"header":{"config":{"provider":"deepseek-official","model":"deepseek-flash","reasoningEffort":"high","maxTokens":8192},"tools":[{"name":"pwsh"}]},"reason":"change"}`),
+		testfixture.EventLine(9, "request/context", at(-4*time.Minute+5*time.Second), `{"provider":"deepseek-official","model":"deepseek-flash","contextWindow":49152,"systemPromptUpdate":"in-history"}`),
+		testfixture.EventLine(10, "assistant/message", at(-2*time.Minute), `{"turn":2,"step":3,"message":{"role":"assistant","content":[{"type":"text","text":"ok"}]},"usage":{"inputTokens":20000,"outputTokens":1000,"cacheReadTokens":1000,"cacheWriteTokens":100}}`),
+		testfixture.EventLine(11, "tool/call", at(-30*time.Second), `{"turn":2,"step":3,"callId":"call-1","name":"read","arguments":"{\"path\":\"README.md\"}"}`),
+	}
+}
+
+// boardTreeSnapshot renders all files under root with sizes and contents for
+// read-only assertions.
+func boardTreeSnapshot(t *testing.T, root string) string {
+	t.Helper()
+	var builder strings.Builder
+	err := filepath.Walk(root, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		if info.IsDir() {
+			builder.WriteString("dir " + relative + "\n")
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		builder.WriteString("file " + relative + " " + string(data) + "\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return builder.String()
+}
+
+func TestBoardStatusLiveJSONAndHuman(t *testing.T) {
+	clearBoardEnv(t)
+	home := t.TempDir()
+	statePath := filepath.Join(home, board.StateFileName)
+	base := time.Now().UTC().Truncate(time.Second)
+	events := boardLiveEventsAt(base)
+	journalPath := writeBoardLiveJournal(t, home, "session-m20-live", base.Add(-15*time.Minute).UnixMilli(), events)
+
+	// State: Dima's notes, task, worklog and availability remain state-owned; no
+	// brain/context override, so the route and context come from the journal.
+	for _, args := range [][]string{
+		{"note", "add", "Проверь live-режим", "--from", "Dima", "--state", statePath},
+		{"task", "set", "M20 live board", "--state", statePath},
+		{"worklog", "add", "Пишу", "live", "--state", statePath},
+		{"busy", "--note", "Работаю", "--state", statePath},
+	} {
+		if code, _, stderr := boardCLI(t, args...); code != exitOK {
+			t.Fatalf("seed %v: code=%d stderr=%q", args, code, stderr)
+		}
+	}
+	journalBefore, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal before: %v", err)
+	}
+	stateBefore, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state before: %v", err)
+	}
+
+	code, stdout, stderr := boardCLI(t, "status", "--live", "--home", home, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("status --live --json: code=%d stderr=%q", code, stderr)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
+		t.Fatalf("status --live --json is not JSON: %v\n%s", err, stdout)
+	}
+	liveRaw, ok := raw["live"].(map[string]any)
+	if !ok {
+		t.Fatalf("status --live --json has no live object:\n%s", stdout)
+	}
+	for _, key := range []string{"found", "sessionId", "journalPath", "title", "provider", "model", "mode", "route", "routeSource", "status", "turn", "step", "latestTool", "activity", "context", "compaction"} {
+		if _, present := liveRaw[key]; !present {
+			t.Fatalf("live JSON missing %q:\n%s", key, stdout)
+		}
+	}
+	var status board.Status
+	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatalf("decode live status: %v", err)
+	}
+	if status.StatePath != statePath || !status.StateExists {
+		t.Fatalf("state identity = %q exists=%t", status.StatePath, status.StateExists)
+	}
+	if status.BrainText != "brain: remote · deepseek-official/deepseek-flash · balance: unknown" {
+		t.Fatalf("BrainText = %q", status.BrainText)
+	}
+	if status.RouteText != "remote · deepseek-official/deepseek-flash" {
+		t.Fatalf("RouteText = %q", status.RouteText)
+	}
+	if status.ContextText != "working · 43% · 21k/49k" {
+		t.Fatalf("ContextText = %q", status.ContextText)
+	}
+	if status.AvailabilityText != "Занят — Работаю" {
+		t.Fatalf("AvailabilityText = %q", status.AvailabilityText)
+	}
+	if status.Task != "M20 live board" {
+		t.Fatalf("Task = %q", status.Task)
+	}
+	live := status.Live
+	if live == nil || !live.Found {
+		t.Fatalf("Live = %+v", live)
+	}
+	if live.SessionID != "session-m20-live" || live.JournalPath != journalPath || live.Title != "M20 live board" || live.TitleSource != "session/title" {
+		t.Fatalf("live identity = %+v", live)
+	}
+	if live.Provider != "deepseek-official" || live.Model != "deepseek-flash" || live.Mode != board.ModeRemote || live.Route != "remote · deepseek-official/deepseek-flash" || live.RouteSource != "request/header" {
+		t.Fatalf("live route = %+v", live)
+	}
+	if live.Status != "working" || live.Turn != 2 || live.Step != 3 || !live.TurnOpen || !live.StepOpen {
+		t.Fatalf("live status = %+v", live)
+	}
+	if live.LatestTool == nil || live.LatestTool.Name != "read" || live.LatestTool.CallID != "call-1" {
+		t.Fatalf("latestTool = %+v", live.LatestTool)
+	}
+	lastAt := base.Add(-30 * time.Second)
+	if live.Activity.LastEventType != "tool/call" || live.Activity.LastAtMs != lastAt.UnixMilli() || live.Activity.EventCount != 12 || live.Activity.Torn {
+		t.Fatalf("activity = %+v", live.Activity)
+	}
+	if live.Activity.LastAt != lastAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("activity lastAt = %q, want %q", live.Activity.LastAt, lastAt.UTC().Format(time.RFC3339))
+	}
+	if live.Activity.AgeSeconds < 0 || live.Activity.AgeSeconds > 300 {
+		t.Fatalf("activity age = %d", live.Activity.AgeSeconds)
+	}
+	if live.Context.Phase != "working" || live.Context.Window != 49152 || live.Context.Tokens != 21100 || live.Context.Source != "usage" {
+		t.Fatalf("live context = %+v", live.Context)
+	}
+	if live.Context.Percent == nil || *live.Context.Percent != 43 || live.Context.Note != "21k/49k" {
+		t.Fatalf("live context percent/note = %v / %q", live.Context.Percent, live.Context.Note)
+	}
+	if live.Compaction.Phase != "compacted" || live.Compaction.Count != 1 || live.Compaction.Active {
+		t.Fatalf("live compaction = %+v", live.Compaction)
+	}
+	compactionAt := base.Add(-10*time.Minute + 2*time.Second)
+	if live.Compaction.LastAtMs != compactionAt.UnixMilli() {
+		t.Fatalf("compaction lastAtMs = %d, want %d", live.Compaction.LastAtMs, compactionAt.UnixMilli())
+	}
+
+	// Read-only: neither the journal nor the state file was modified.
+	journalAfter, err := os.ReadFile(journalPath)
+	if err != nil || string(journalAfter) != string(journalBefore) {
+		t.Fatalf("live status modified the journal (err=%v)", err)
+	}
+	stateAfter, err := os.ReadFile(statePath)
+	if err != nil || string(stateAfter) != string(stateBefore) {
+		t.Fatalf("live status modified the state file (err=%v)", err)
+	}
+
+	// Human output carries the same derived facts.
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", home)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("status --live: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "live"); !strings.HasPrefix(got, "yes (read-only") {
+		t.Fatalf("live field = %q", got)
+	}
+	if got := boardField(t, stdout, "live-home"); got != home {
+		t.Fatalf("live-home = %q, want %q", got, home)
+	}
+	for field, want := range map[string]string{
+		"session":      "session-m20-live",
+		"journal":      journalPath,
+		"title":        "M20 live board",
+		"live-route":   "remote · deepseek-official/deepseek-flash (request/header)",
+		"live-context": "working · 43% · 21k/49k",
+		"brain":        "remote · deepseek-official/deepseek-flash · balance: unknown",
+		"context":      "working · 43% · 21k/49k",
+		"status":       "working · turn 2 · step 3 · tool read",
+		"task":         "M20 live board",
+		"availability": "Занят — Работаю",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("human %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if got := boardField(t, stdout, "activity"); !strings.Contains(got, "назад") && !strings.Contains(got, "только что") {
+		t.Fatalf("human activity = %q", got)
+	}
+	if got := boardField(t, stdout, "compaction"); !strings.HasPrefix(got, "compacted · 1 · ") {
+		t.Fatalf("human compaction = %q", got)
+	}
+	if got := boardField(t, stdout, "notes"); got != "1 (1 unread: n-1)" {
+		t.Fatalf("human notes = %q", got)
+	}
+	if got := boardField(t, stdout, "worklog"); got != "1 entry" {
+		t.Fatalf("human worklog = %q", got)
+	}
+}
+
+func TestBoardStatusLiveMissingTornCorruptAndPin(t *testing.T) {
+	clearBoardEnv(t)
+
+	// Empty live home: exit 0 with Found=false, no journal, no state file created.
+	emptyHome := t.TempDir()
+	code, stdout, stderr := boardCLI(t, "status", "--live", "--home", emptyHome, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("missing live home: code=%d stderr=%q", code, stderr)
+	}
+	var missing board.Status
+	if err := json.Unmarshal([]byte(stdout), &missing); err != nil {
+		t.Fatalf("decode missing live status: %v\n%s", err, stdout)
+	}
+	if missing.Live == nil || missing.Live.Found || !strings.Contains(missing.Live.Error, "no session journal found") {
+		t.Fatalf("missing Live = %+v", missing.Live)
+	}
+	if missing.BrainText != "brain: unknown" || missing.RouteText != "unknown" || missing.ContextText != "unknown" {
+		t.Fatalf("missing effective text = %q / %q / %q", missing.BrainText, missing.RouteText, missing.ContextText)
+	}
+	if _, err := os.Stat(filepath.Join(emptyHome, board.StateFileName)); !os.IsNotExist(err) {
+		t.Fatalf("live status created a state file: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", emptyHome)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("missing live human: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "session"); got != "<none>" {
+		t.Fatalf("missing session field = %q", got)
+	}
+	if got := boardField(t, stdout, "live-note"); !strings.Contains(got, "no session journal found") {
+		t.Fatalf("missing live-note = %q", got)
+	}
+
+	// A pinned missing session is a data error (exit 3).
+	code, _, stderr = boardCLI(t, "status", "--live", "--session", "session-nope", "--home", emptyHome)
+	if code != exitVerification || !strings.Contains(stderr, "not found") {
+		t.Fatalf("pinned missing: code=%d stderr=%q", code, stderr)
+	}
+
+	// Torn final frame: the complete prefix is observed, Torn=true, exit 0.
+	base := time.Now().UTC().Truncate(time.Second)
+	tornHome := t.TempDir()
+	events := boardLiveEventsAt(base)
+	header := testfixture.HeaderFields("session-torn")
+	header["createdAt"] = base.Add(-15 * time.Minute).UnixMilli()
+	header["cwd"] = `D:\lin-workshop\home\workspace`
+	baseBytes, err := testfixture.ZstdJournal(testfixture.RawRecord(header), events, 2, 2)
+	if err != nil {
+		t.Fatalf("build torn base: %v", err)
+	}
+	frameData, err := testfixture.EncodeFrame([]byte(testfixture.EventLine(12, "turn/end", base.Add(-20*time.Second).UnixMilli(), `{"turn":2,"reason":{"kind":"completed"}}`) + "\n"))
+	if err != nil {
+		t.Fatalf("encode torn frame: %v", err)
+	}
+	tornDir := filepath.Join(tornHome, "sessions", boardLiveProject, "session-torn")
+	tornPath := testfixture.WriteFile(t, tornDir, journal.LogFilename, append(append([]byte(nil), baseBytes...), frameData[:len(frameData)/2]...))
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", tornHome, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("torn live status: code=%d stderr=%q", code, stderr)
+	}
+	var torn board.Status
+	if err := json.Unmarshal([]byte(stdout), &torn); err != nil {
+		t.Fatalf("decode torn status: %v", err)
+	}
+	if torn.Live == nil || !torn.Live.Found || !torn.Live.Activity.Torn {
+		t.Fatalf("torn Live = %+v", torn.Live)
+	}
+	if torn.Live.Activity.TornAt != int64(len(baseBytes)) {
+		t.Fatalf("tornAt = %d, want %d", torn.Live.Activity.TornAt, len(baseBytes))
+	}
+	if torn.Live.Activity.LastEventType != "tool/call" || torn.Live.Status != "working" || torn.Live.LastTurnReason != "" {
+		t.Fatalf("torn derivation = %+v", torn.Live)
+	}
+	if torn.Live.Activity.LastAtMs != base.Add(-30*time.Second).UnixMilli() {
+		t.Fatalf("torn lastAtMs = %d", torn.Live.Activity.LastAtMs)
+	}
+	tornBytes, err := os.ReadFile(tornPath)
+	if err != nil {
+		t.Fatalf("read torn journal: %v", err)
+	}
+	if len(tornBytes) != len(baseBytes)+len(frameData)/2 {
+		t.Fatalf("torn journal was modified: %d bytes", len(tornBytes))
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", tornHome)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("torn live human: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "activity"); !strings.Contains(got, "torn") {
+		t.Fatalf("torn activity field = %q", got)
+	}
+
+	// A corrupt container is a data error (exit 3) and never rewritten.
+	corruptHome := t.TempDir()
+	corruptDir := filepath.Join(corruptHome, "sessions", boardLiveProject, "session-corrupt")
+	corruptPath := testfixture.WriteFile(t, corruptDir, journal.LogFilename, []byte("not a zstandard journal"))
+	code, _, stderr = boardCLI(t, "status", "--live", "--home", corruptHome)
+	if code != exitVerification || !strings.Contains(stderr, "lin board:") || !strings.Contains(stderr, "Zstandard") {
+		t.Fatalf("corrupt live journal: code=%d stderr=%q", code, stderr)
+	}
+	corruptAfter, err := os.ReadFile(corruptPath)
+	if err != nil || string(corruptAfter) != "not a zstandard journal" {
+		t.Fatalf("corrupt journal was rewritten: %q err=%v", corruptAfter, err)
+	}
+
+	// Auto-discovery takes the newest journal; --session pins an older one.
+	pinHome := t.TempDir()
+	older := writeBoardLiveJournal(t, pinHome, "session-older", base.Add(-15*time.Minute).UnixMilli(), []string{
+		testfixture.EventLine(0, "session/title", base.Add(-14*time.Minute).UnixMilli(), `{"title":"older session"}`),
+	})
+	newerPath := writeBoardLiveJournal(t, pinHome, "session-newer", base.Add(-15*time.Minute).UnixMilli(), []string{
+		testfixture.EventLine(0, "session/title", base.Add(-13*time.Minute).UnixMilli(), `{"title":"newer session"}`),
+	})
+	olderTime := time.Now().Add(-5 * time.Minute)
+	newerTime := time.Now().Add(-1 * time.Minute)
+	if err := os.Chtimes(older, olderTime, olderTime); err != nil {
+		t.Fatalf("touch older: %v", err)
+	}
+	if err := os.Chtimes(newerPath, newerTime, newerTime); err != nil {
+		t.Fatalf("touch newer: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", pinHome, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("auto pin status: code=%d stderr=%q", code, stderr)
+	}
+	var autoPinned board.Status
+	if err := json.Unmarshal([]byte(stdout), &autoPinned); err != nil {
+		t.Fatalf("decode auto pin: %v", err)
+	}
+	if autoPinned.Live.SessionID != "session-newer" || autoPinned.Live.Title != "newer session" {
+		t.Fatalf("auto-discovered session = %+v", autoPinned.Live)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--session", "session-older", "--home", pinHome, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("explicit pin status: code=%d stderr=%q", code, stderr)
+	}
+	var explicitPinned board.Status
+	if err := json.Unmarshal([]byte(stdout), &explicitPinned); err != nil {
+		t.Fatalf("decode explicit pin: %v", err)
+	}
+	if explicitPinned.Live.SessionID != "session-older" || explicitPinned.Live.Title != "older session" {
+		t.Fatalf("pinned session = %+v", explicitPinned.Live)
+	}
+}
+
+func TestBoardLivePrecedenceAndContextClear(t *testing.T) {
+	clearBoardEnv(t)
+	home := t.TempDir()
+	statePath := filepath.Join(home, board.StateFileName)
+	base := time.Now().UTC().Truncate(time.Second)
+	writeBoardLiveJournal(t, home, "session-m20-live", base.Add(-15*time.Minute).UnixMilli(), boardLiveEventsAt(base))
+
+	if code, _, stderr := boardCLI(t,
+		"brain", "set", "--mode", "remote", "--provider", "deepseek", "--model", "deepseek-flash",
+		"--balance", "12.50", "--currency", "USD", "--state", statePath,
+	); code != exitOK {
+		t.Fatalf("brain set: %q", stderr)
+	}
+	if code, _, stderr := boardCLI(t, "context", "set", "--phase", "working", "--percent", "10", "--note", "manual", "--state", statePath); code != exitOK {
+		t.Fatalf("context set: %q", stderr)
+	}
+
+	// Explicit state brain and context win the effective header/pane text; the
+	// raw live snapshot still reports the journal's real route/context.
+	code, stdout, stderr := boardCLI(t, "status", "--live", "--home", home, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("override status: code=%d stderr=%q", code, stderr)
+	}
+	var override board.Status
+	if err := json.Unmarshal([]byte(stdout), &override); err != nil {
+		t.Fatalf("decode override: %v", err)
+	}
+	if override.BrainText != "brain: remote · deepseek/deepseek-flash · balance: 12.50 USD" {
+		t.Fatalf("override BrainText = %q", override.BrainText)
+	}
+	if override.RouteText != "remote · deepseek/deepseek-flash" {
+		t.Fatalf("override RouteText = %q", override.RouteText)
+	}
+	if override.ContextText != "working · 10% · manual" {
+		t.Fatalf("override ContextText = %q", override.ContextText)
+	}
+	if override.Live == nil || override.Live.Route != "remote · deepseek-official/deepseek-flash" {
+		t.Fatalf("raw live route = %+v", override.Live)
+	}
+	if override.Live.Context.Percent == nil || *override.Live.Context.Percent != 43 {
+		t.Fatalf("raw live context = %+v", override.Live.Context)
+	}
+
+	// context clear removes the explicit override; live context returns.
+	code, stdout, stderr = boardCLI(t, "context", "clear", "--state", statePath)
+	if code != exitOK || stderr != "" || boardField(t, stdout, "context") != "<none>" {
+		t.Fatalf("context clear: code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", home, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("post-clear status: code=%d stderr=%q", code, stderr)
+	}
+	var cleared board.Status
+	if err := json.Unmarshal([]byte(stdout), &cleared); err != nil {
+		t.Fatalf("decode cleared: %v", err)
+	}
+	if cleared.ContextText != "working · 43% · 21k/49k" {
+		t.Fatalf("cleared ContextText = %q", cleared.ContextText)
+	}
+	if cleared.Context.Phase != "" || cleared.Context.Percent != nil || cleared.Context.Note != "" {
+		t.Fatalf("cleared raw context = %+v", cleared.Context)
+	}
+
+	// brain set --mode unknown removes the explicit brain; live route returns.
+	code, _, stderr = boardCLI(t, "brain", "set", "--mode", "unknown", "--state", statePath)
+	if code != exitOK {
+		t.Fatalf("brain clear: %q", stderr)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--live", "--home", home, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("post-brain-clear status: code=%d stderr=%q", code, stderr)
+	}
+	var brainCleared board.Status
+	if err := json.Unmarshal([]byte(stdout), &brainCleared); err != nil {
+		t.Fatalf("decode brain-cleared: %v", err)
+	}
+	if brainCleared.BrainText != "brain: remote · deepseek-official/deepseek-flash · balance: unknown" {
+		t.Fatalf("brain-cleared BrainText = %q", brainCleared.BrainText)
+	}
+	if brainCleared.RouteText != "remote · deepseek-official/deepseek-flash" {
+		t.Fatalf("brain-cleared RouteText = %q", brainCleared.RouteText)
+	}
+}
+
+func TestBoardLiveFenceReadOnlyAndTUI(t *testing.T) {
+	clearBoardEnv(t)
+	sentinel := t.TempDir()
+	t.Setenv("DSH_HOME", sentinel)
+	copied := t.TempDir()
+	base := time.Now().UTC().Truncate(time.Second)
+	journalPath := writeBoardLiveJournal(t, copied, "session-copy", base.Add(-15*time.Minute).UnixMilli(), boardLiveEventsAt(base))
+	statePath := filepath.Join(copied, board.StateFileName)
+	if code, _, stderr := boardCLI(t, "note", "add", "заметка в копии", "--state", statePath); code != exitOK {
+		t.Fatalf("seed copied state: %q", stderr)
+	}
+	before := boardTreeSnapshot(t, copied)
+
+	// Any live home or state path overlapping the live home is refused before a
+	// read, and the sentinel is byte-untouched.
+	for _, args := range [][]string{
+		{"status", "--live", "--home", sentinel},
+		{"status", "--live", "--home", sentinel, "--state", filepath.Join(copied, board.StateFileName)},
+		{"--live", "--home", sentinel},
+		{"--live", "--session", "session-x", "--home", sentinel},
+		{"status", "--live", "--state", filepath.Join(sentinel, board.StateFileName), "--home", copied},
+		{"--live", "--state", filepath.Join(sentinel, board.StateFileName), "--home", copied},
+	} {
+		code, stdout, stderr := boardCLI(t, args...)
+		if code != exitRefusal {
+			t.Fatalf("live fence %v: code=%d (want %d) stdout=%q stderr=%q", args, code, exitRefusal, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "refusing") || (!strings.Contains(stderr, "live home") && !strings.Contains(stderr, "live journal")) {
+			t.Fatalf("live fence %v: stderr=%q", args, stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("live fence %v: wrote stdout %q", args, stdout)
+		}
+	}
+	for _, root := range []string{sentinel, copied} {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatalf("read %s: %v", root, err)
+		}
+		if root == sentinel && len(entries) != 0 {
+			t.Fatalf("live home sentinel was touched: %v", entries)
+		}
+	}
+	if after := boardTreeSnapshot(t, copied); after != before {
+		t.Fatalf("refused live commands modified the copied home:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	// A live journal root (even without DSH_HOME) is refused as a live home.
+	t.Setenv("DSH_HOME", "")
+	liveJournalRoot := filepath.Join(t.TempDir(), ".dsh", "sessions")
+	code, _, stderr := boardCLI(t, "status", "--live", "--home", liveJournalRoot, "--state", filepath.Join(copied, board.StateFileName))
+	if code != exitRefusal || !strings.Contains(stderr, "live journal path") {
+		t.Fatalf("live journal root: code=%d stderr=%q", code, stderr)
+	}
+
+	// With DSH_HOME set to the sentinel, a copied/staged home is allowed and the
+	// status remains read-only.
+	t.Setenv("DSH_HOME", sentinel)
+	code, stdout, stderr := boardCLI(t, "status", "--live", "--home", copied, "--json")
+	if code != exitOK || stderr != "" {
+		t.Fatalf("copied home live status: code=%d stderr=%q", code, stderr)
+	}
+	var copiedStatus board.Status
+	if err := json.Unmarshal([]byte(stdout), &copiedStatus); err != nil {
+		t.Fatalf("decode copied status: %v", err)
+	}
+	if copiedStatus.Live == nil || !copiedStatus.Live.Found || copiedStatus.Live.SessionID != "session-copy" {
+		t.Fatalf("copied live = %+v", copiedStatus.Live)
+	}
+	if copiedStatus.Task != "" || copiedStatus.Unread != 1 {
+		t.Fatalf("copied state = task=%q unread=%d", copiedStatus.Task, copiedStatus.Unread)
+	}
+	if after := boardTreeSnapshot(t, copied); after != before {
+		t.Fatalf("read-only live status modified the copied home:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	journalBefore, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read copied journal: %v", err)
+	}
+	if !strings.Contains(string(journalBefore), "session") {
+		t.Fatal("copied journal content unexpectedly unreadable")
+	}
+
+	// TUI fast-fail paths (no terminal takeover): --session requires --live, a
+	// pinned missing session is exit 3, and --live --help prints the help.
+	for _, args := range [][]string{
+		{"--session", "session-copy", "--home", copied},
+		{"status", "--session", "session-copy", "--home", copied},
+	} {
+		code, _, stderr := boardCLI(t, args...)
+		if code != exitUsage || !strings.Contains(stderr, "--session requires --live") {
+			t.Fatalf("--session without --live %v: code=%d stderr=%q", args, code, stderr)
+		}
+	}
+	code, _, stderr = boardCLI(t, "--live", "--session", "session-missing", "--home", copied)
+	if code != exitVerification || !strings.Contains(stderr, "not found") {
+		t.Fatalf("TUI pinned missing: code=%d stderr=%q", code, stderr)
+	}
+	code, stdout, stderr = boardCLI(t, "--live", "--help")
+	if code != exitOK || stderr != "" || !strings.Contains(stdout, "--live") || !strings.Contains(stdout, "read-only journal observation") {
+		t.Fatalf("live TUI help: code=%d stderr=%q stdout=%q", code, stderr, stdout)
 	}
 }

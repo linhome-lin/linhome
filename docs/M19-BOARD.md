@@ -19,6 +19,9 @@ Companion: [`tools/lin/README.md`](../tools/lin/README.md) § M19, code under
 [`tools/lin/cmd/lin/board.go`](../tools/lin/cmd/lin/board.go), golden frames under
 `tools/lin/internal/board/testdata/` (e.g.
 [`side_by_side_100x24.txt`](../tools/lin/internal/board/testdata/side_by_side_100x24.txt)).
+M20 adds read-only live observation to this screen and status (`lin board --live`,
+`lin board status --live`); see [`M20-BOARD-LIVE.md`](M20-BOARD-LIVE.md). This document
+remains the snapshot-only board contract (the default without `--live`).
 Related: [`docs/M7-TUI.md`](M7-TUI.md) (the sibling native terminal UI whose bubbletea/lipgloss
 closure, terminal sanitization and width/editor helpers the board reuses),
 [`docs/M18-WORKER.md`](M18-WORKER.md) (the home/worker boundary; the board uses no worker and no
@@ -345,7 +348,12 @@ composing: `Backspace`/`Delete`/`Left`/`Right`/`Home`/`End`, `ctrl+a`/`ctrl+e`/`
   snapshot; they do not observe `lin tui`/`lin chat`/a runner, read a journal, or derive route,
   task, context pressure or compaction phase automatically. The home/agent must call
   `lin board ...` (or a future wiring layer must) to update them. `lin board` starts no gateway,
-  no local runtime and no session.
+  no local runtime and no session. **M20 update:** `lin board --live` and
+  `lin board status --live` now add a read-only observation of one v4 session journal (route,
+  title, activity, turn/step/status, latest tool, context pressure and compaction phase) — see
+  [`M20-BOARD-LIVE.md`](M20-BOARD-LIVE.md). The runner still does not write the board state, the
+  composer still writes only the state file, and there is still no control path or paid balance
+  API; without `--live` this M19 snapshot-only behavior is unchanged.
 - **No paid balance API.** The board makes no network call. `--balance` is whatever number the
   home/agent records; there is no account/balance endpoint, no currency conversion, no refresh
   from provider metadata. "unknown" means exactly that.

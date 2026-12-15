@@ -58,7 +58,14 @@ import (
 // two panes ("Окно для тебя" notes, "Окно для меня" task/worklog/context/route)
 // over one atomically written JSON state file; no database, no network call, no
 // v4 journal change (see docs/M19-BOARD.md).
-const Version = "0.15.0"
+// 0.16.0 (M20) adds read-only live observation to the board (`lin board --live`,
+// `lin board status --live`): it discovers/reads the newest (or a pinned) v4
+// session journal under a home, derives route/title/activity/context/compaction/
+// step/tool facts, and polls it by mtime without writing, locking or calling
+// the network; the M19 state file stays authoritative for notes, availability,
+// task, worklog and explicit overrides. No v4 journal change (see
+// docs/M20-BOARD-LIVE.md).
+const Version = "0.16.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

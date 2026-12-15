@@ -206,6 +206,7 @@ type Status struct {
 	UpdatedAt        string         `json:"updatedAt,omitempty"`
 	Brain            Brain          `json:"brain"`
 	BrainText        string         `json:"brainText"`
+	RouteText        string         `json:"routeText"`
 	Availability     Availability   `json:"availability"`
 	AvailabilityText string         `json:"availabilityText"`
 	Task             string         `json:"task,omitempty"`
@@ -214,11 +215,26 @@ type Status struct {
 	Notes            []Note         `json:"notes"`
 	Unread           int            `json:"unread"`
 	Worklog          []WorklogEntry `json:"worklog"`
+	// Live is the read-only journal observation in live mode (M20); nil for
+	// the M19 snapshot-only board. Brain/Context remain the raw state fields;
+	// BrainText/RouteText/ContextText are the effective (state-override or
+	// live-derived) display values.
+	Live *LiveSnapshot `json:"live,omitempty"`
 }
 
 // BuildStatus projects a loaded state into the status summary. A nil state is
 // treated as the default (missing-file) state.
 func BuildStatus(state *State, statePath string, exists bool, now time.Time, loc *time.Location) Status {
+	return BuildStatusWithLive(state, statePath, exists, now, loc, nil)
+}
+
+// BuildStatusWithLive projects a state plus an optional live journal snapshot
+// into the status summary. A non-nil live enables live-mode precedence: an
+// explicit state brain/context wins, the live journal supplies the route (when
+// no state brain is set) and the context (when no state context is set), and
+// the derived live facts are carried in Status.Live. A nil live reproduces the
+// M19 snapshot-only status exactly.
+func BuildStatusWithLive(state *State, statePath string, exists bool, now time.Time, loc *time.Location, live *LiveSnapshot) Status {
 	if state == nil {
 		state = Default()
 	}
@@ -229,6 +245,15 @@ func BuildStatus(state *State, statePath string, exists bool, now time.Time, loc
 		now = time.Now()
 	}
 	availabilityText, _ := availabilityDisplay(state.Availability, now, loc)
+	brain := state.Brain
+	contextText := tui.SanitizeTerminalLine(FormatContext(state.Context))
+	if live != nil {
+		brain = liveEffectiveBrain(state, live)
+		contextText = tui.SanitizeTerminalLine(FormatContext(liveEffectiveContext(state, live)))
+		if contextText == "" {
+			contextText = "unknown"
+		}
+	}
 	notes := state.Notes
 	if notes == nil {
 		notes = []Note{}
@@ -247,14 +272,16 @@ func BuildStatus(state *State, statePath string, exists bool, now time.Time, loc
 		SchemaVersion:    schemaVersion,
 		UpdatedAt:        state.UpdatedAt,
 		Brain:            state.Brain,
-		BrainText:        tui.SanitizeTerminalLine(FormatBrain(state.Brain)),
+		BrainText:        tui.SanitizeTerminalLine(FormatBrain(brain)),
+		RouteText:        tui.SanitizeTerminalLine(FormatRoute(brain)),
 		Availability:     state.Availability,
 		AvailabilityText: availabilityText,
 		Task:             state.Task,
 		Context:          state.Context,
-		ContextText:      tui.SanitizeTerminalLine(FormatContext(state.Context)),
+		ContextText:      contextText,
 		Notes:            notes,
 		Unread:           UnreadCount(notes),
 		Worklog:          worklog,
+		Live:             live,
 	}
 }

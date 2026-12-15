@@ -58,6 +58,14 @@ type RenderOptions struct {
 	// NoColor forces plain rendering (NO_COLOR is handled by the model, which
 	// passes !tui.ColorAllowed()).
 	NoColor bool
+	// Live is the M20 read-only journal snapshot in live mode; nil in the M19
+	// snapshot-only board. LiveMode marks live mode even before the first read
+	// arrives (identity line and live rows still paint). LiveErr is the latest
+	// journal read error; the last good snapshot, when one exists, stays on
+	// screen above the error line.
+	Live     *LiveSnapshot
+	LiveMode bool
+	LiveErr  string
 }
 
 // Render builds one complete board frame: identity line, brain/availability
@@ -90,8 +98,12 @@ func Render(options RenderOptions) string {
 	}
 
 	lines := make([]string, 0, height)
-	lines = append(lines, identityLine(options.Version, width, styles))
-	for _, line := range segmentLines(" brain: ", brainParts(state.Brain), width, 2) {
+	lines = append(lines, identityLine(options.Version, width, styles, options.LiveMode))
+	brain := state.Brain
+	if options.LiveMode {
+		brain = liveEffectiveBrain(state, options.Live)
+	}
+	for _, line := range segmentLines(" brain: ", brainParts(brain), width, 2) {
 		lines = append(lines, styles.value.Render(line))
 	}
 	availabilityText, busy := availabilityDisplay(state.Availability, options.Now, options.Loc)
@@ -127,11 +139,14 @@ func Render(options RenderOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// identityLine is the top identity line.
-func identityLine(version string, width int, styles boardStyles) string {
+// identityLine is the top identity line; live mode appends "· live".
+func identityLine(version string, width int, styles boardStyles, live bool) string {
 	identity := " lin " + version + "  ·  board"
 	if strings.TrimSpace(version) == "" {
 		identity = " lin  ·  board"
+	}
+	if live {
+		identity += "  ·  live"
 	}
 	return styles.identity.Render(tui.TruncateDisplay(identity, width))
 }
@@ -141,7 +156,7 @@ func identityLine(version string, width int, styles boardStyles) string {
 func renderErrorScreen(options RenderOptions, styles boardStyles) string {
 	width, height := options.Width, options.Height
 	lines := make([]string, 0, height)
-	lines = append(lines, identityLine(options.Version, width, styles))
+	lines = append(lines, identityLine(options.Version, width, styles, options.LiveMode))
 	lines = append(lines, styles.errorHead.Render(tui.TruncateDisplay(" состояние: ошибка", width)))
 	lines = append(lines, styles.rule.Render(strings.Repeat("─", width)))
 	body := tui.SanitizeTerminal(options.StateErr)
@@ -207,7 +222,7 @@ func renderPanes(state *State, options RenderOptions, paneRows int, styles board
 		rightWidth := width - 1 - leftWidth
 		contentRows := paneRows - 2
 		left := notesPane(state, options.Now, options.Loc, leftWidth-4, contentRows, styles)
-		right := minePane(state, options.Now, options.Loc, rightWidth-4, contentRows, styles)
+		right := minePane(state, options, options.Now, options.Loc, rightWidth-4, contentRows, styles)
 		leftBox := paneBox(notesTitle(state), left, leftWidth, styles)
 		rightBox := paneBox(minePaneTitle, right, rightWidth, styles)
 		rows := make([]string, 0, paneRows)
@@ -236,7 +251,7 @@ func renderPanes(state *State, options RenderOptions, paneRows int, styles board
 		}
 	}
 	top := paneBox(notesTitle(state), notesPane(state, options.Now, options.Loc, width-4, topRows-2, styles), width, styles)
-	bottom := paneBox(minePaneTitle, minePane(state, options.Now, options.Loc, width-4, bottomRows-2, styles), width, styles)
+	bottom := paneBox(minePaneTitle, minePane(state, options, options.Now, options.Loc, width-4, bottomRows-2, styles), width, styles)
 	rows := make([]string, 0, topRows+bottomRows)
 	rows = append(rows, top...)
 	rows = append(rows, bottom...)
@@ -316,16 +331,29 @@ func noteBlock(note Note, now time.Time, loc *time.Location, inner int, styles b
 }
 
 // minePane paints what Lin is doing now: current task, route, context/compaction
-// status, and the work log (newest-first). When the pane is short the bottom is
-// cut with a "…" marker; the current task/route/context stay at the top.
-func minePane(state *State, now time.Time, loc *time.Location, inner, rows int, styles boardStyles) []string {
+// status, the live journal block (M20), and the work log (newest-first). When
+// the pane is short the bottom is cut with a "…" marker; the task/route/context
+// and live facts stay at the top.
+func minePane(state *State, options RenderOptions, now time.Time, loc *time.Location, inner, rows int, styles boardStyles) []string {
 	if rows <= 0 {
 		return nil
 	}
 	lines := make([]string, 0, rows+6)
+	brain := state.Brain
+	contextText := FormatContext(state.Context)
+	if options.LiveMode {
+		brain = liveEffectiveBrain(state, options.Live)
+		contextText = FormatContext(liveEffectiveContext(state, options.Live))
+		if contextText == "" {
+			contextText = "unknown"
+		}
+	}
 	lines = append(lines, labeledBlock("Сейчас:", state.Task, inner, styles)...)
-	lines = append(lines, labeledBlock("Маршрут:", FormatRoute(state.Brain), inner, styles)...)
-	lines = append(lines, labeledBlock("Контекст:", FormatContext(state.Context), inner, styles)...)
+	lines = append(lines, labeledBlock("Маршрут:", FormatRoute(brain), inner, styles)...)
+	lines = append(lines, labeledBlock("Контекст:", contextText, inner, styles)...)
+	if options.LiveMode {
+		lines = append(lines, livePaneLines(options, now, loc, inner, styles)...)
+	}
 	if len(state.Worklog) == 0 {
 		lines = append(lines, labeledBlock("Журнал работы:", emptyPaneText, inner, styles)...)
 	} else {
@@ -336,6 +364,34 @@ func minePane(state *State, now time.Time, loc *time.Location, inner, rows int, 
 	}
 	lines = truncateFlat(lines, rows, inner, styles)
 	return padContent(lines, rows, inner)
+}
+
+// livePaneLines paints the M20 live block in "Окно для меня": session title,
+// last activity, current status/step/tool summary, compaction phase, and — when
+// a read failed or no session was found — the explanatory line. The block is
+// omitted entirely in snapshot-only mode.
+func livePaneLines(options RenderOptions, now time.Time, loc *time.Location, inner int, styles boardStyles) []string {
+	live := options.Live
+	lines := make([]string, 0, 10)
+	title := FormatLiveTitle(live)
+	if title == "" {
+		title = "—"
+	}
+	lines = append(lines, labeledBlock("Сессия:", title, inner, styles)...)
+	activity := FormatLiveActivity(live, now, loc)
+	if activity == "" {
+		activity = "—"
+	}
+	lines = append(lines, labeledBlock("Активность:", activity, inner, styles)...)
+	lines = append(lines, labeledBlock("Статус:", FormatLiveStatus(live), inner, styles)...)
+	lines = append(lines, labeledBlock("Компакция:", FormatLiveCompaction(live, now, loc), inner, styles)...)
+	switch {
+	case strings.TrimSpace(options.LiveErr) != "":
+		lines = append(lines, labeledBlock("Live:", "ошибка — "+strings.TrimSpace(options.LiveErr), inner, styles)...)
+	case live != nil && !live.Found && strings.TrimSpace(live.Error) != "":
+		lines = append(lines, labeledBlock("Live:", live.Error, inner, styles)...)
+	}
+	return lines
 }
 
 // labeledBlock renders "Label: value" wrapped inside inner cells, with

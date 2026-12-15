@@ -9,6 +9,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/linhome/lin/internal/journal"
+	"github.com/linhome/lin/internal/testfixture"
 )
 
 func modelClock() time.Time {
@@ -21,7 +24,7 @@ func newBoardModel(t *testing.T, statePath string, now *time.Time) *Model {
 	t.Helper()
 	model := NewModel(Options{
 		StatePath:       statePath,
-		Version:         "0.15.0",
+		Version:         "0.16.0",
 		Now:             func() time.Time { return *now },
 		Loc:             time.UTC,
 		RefreshInterval: time.Hour,
@@ -524,7 +527,7 @@ func TestModelTickRecoversFromStateError(t *testing.T) {
 func TestModelViewChrome(t *testing.T) {
 	now := modelClock()
 	statePath := filepath.Join(t.TempDir(), "board-state.json")
-	model := NewModel(Options{StatePath: statePath, Version: "0.15.0", Now: func() time.Time { return now }, Loc: time.UTC, RefreshInterval: time.Hour})
+	model := NewModel(Options{StatePath: statePath, Version: "0.16.0", Now: func() time.Time { return now }, Loc: time.UTC, RefreshInterval: time.Hour})
 	model.Init()
 	if view := model.View(); view.AltScreen != true || view.WindowTitle != "lin board" {
 		t.Fatalf("program chrome = altScreen=%t title=%q", view.AltScreen, view.WindowTitle)
@@ -537,7 +540,7 @@ func TestModelViewChrome(t *testing.T) {
 	if view.AltScreen != true || view.WindowTitle != "lin board" {
 		t.Fatalf("ready chrome = altScreen=%t title=%q", view.AltScreen, view.WindowTitle)
 	}
-	if !strings.Contains(view.Content, "lin 0.15.0  ·  board") {
+	if !strings.Contains(view.Content, "lin 0.16.0  ·  board") {
 		t.Fatalf("ready view:\n%s", view.Content)
 	}
 }
@@ -554,7 +557,7 @@ func TestProgramComposerAndQuit(t *testing.T) {
 
 	model := NewModel(Options{
 		StatePath:       statePath,
-		Version:         "0.15.0",
+		Version:         "0.16.0",
 		RefreshInterval: 50 * time.Millisecond,
 	})
 	program := tea.NewProgram(model,
@@ -614,7 +617,7 @@ func TestProgramComposerAndQuit(t *testing.T) {
 		t.Fatalf("program run: %v", runErr)
 	}
 	frame := final.View().Content
-	for _, want := range []string{"привет из TUI", "●", "Dima", "Окно для тебя · непрочитано: 1", "lin 0.15.0  ·  board"} {
+	for _, want := range []string{"привет из TUI", "●", "Dima", "Окно для тебя · непрочитано: 1", "lin 0.16.0  ·  board"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("final frame missing %q:\n%s", want, frame)
 		}
@@ -625,5 +628,358 @@ func TestProgramComposerAndQuit(t *testing.T) {
 	}
 	if len(state.Notes) != 1 || state.Notes[0].From != DefaultNoteFrom || state.Notes[0].Read {
 		t.Fatalf("final note = %+v", state.Notes)
+	}
+}
+
+// newLiveBoardModel builds a ready 120x24 live board model with a fixed clock.
+func newLiveBoardModel(t *testing.T, statePath, home, sessionID string, now *time.Time) *Model {
+	t.Helper()
+	model := NewModel(Options{
+		StatePath:       statePath,
+		Version:         "0.16.0",
+		Live:            true,
+		LiveHome:        home,
+		LiveSessionID:   sessionID,
+		Now:             func() time.Time { return *now },
+		Loc:             time.UTC,
+		RefreshInterval: time.Hour,
+	})
+	model.Init()
+	model.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	return model
+}
+
+// runLiveCmd executes one asynchronous journal-read command synchronously in a
+// unit test and applies its result to the model.
+func runLiveCmd(t *testing.T, model *Model) {
+	t.Helper()
+	cmd := model.liveCmd()
+	if cmd == nil {
+		t.Fatal("live mode produced no live read command")
+	}
+	model.Update(cmd())
+}
+
+// seedLiveState writes a state file with notes/task only, so the live route and
+// context are derived rather than overridden.
+func seedLiveState(t *testing.T, path string, now time.Time) {
+	t.Helper()
+	state := Default()
+	if _, err := state.AddNote("Проверь live-режим", "Dima", now); err != nil {
+		t.Fatalf("seed note: %v", err)
+	}
+	if err := state.SetTask("M20 live board", now); err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+	if err := Save(path, state); err != nil {
+		t.Fatalf("seed live state: %v", err)
+	}
+}
+
+func TestModelLiveShowsJournalFactsAndPollsOnTick(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	now := liveTestNow()
+	home := t.TempDir()
+	statePath := filepath.Join(home, StateFileName)
+	seedLiveState(t, statePath, now)
+	writeLiveZstd(t, home, liveTestProject, liveTestSession, liveTestHeader(liveTestSession), liveRichEvents())
+
+	model := newLiveBoardModel(t, statePath, home, "", &now)
+	// Init starts the first asynchronous read; execute it synchronously.
+	runLiveCmd(t, model)
+	view := boardView(model)
+	for _, want := range []string{
+		"lin 0.16.0  ·  board  ·  live",
+		"brain: remote · deepseek-official/deepseek-flash · balance: unknown",
+		"Проверь live-режим",
+		"Сейчас: M20 live board",
+		"Маршрут: remote · deepseek-official/deepseek-flash",
+		"Контекст: working · 43% · 21k/49k",
+		"Сессия: M20 live board",
+		"Активность: 11:21 · 1 мин назад",
+		"Статус: working · turn 2 · step 3 · tool read",
+		"Компакция: compacted · 1 · 11:15",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("live model view missing %q:\n%s", want, view)
+		}
+	}
+	if model.liveErr != "" {
+		t.Fatalf("unexpected live error: %s", model.liveErr)
+	}
+
+	// Append a completed turn by replacing the journal with a newer mtime; the
+	// periodic tick schedules a read and the next frame reflects the new state.
+	events := append(liveRichEvents(), liveTestEvent(12, "turn/end", 11, 21, 30, `{"turn":2,"reason":{"kind":"completed"}}`))
+	path := writeLiveZstdFile(t, filepath.Join(home, "sessions", liveTestProject, liveTestSession), liveTestHeader(liveTestSession), events)
+	newer := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(path, newer, newer); err != nil {
+		t.Fatalf("touch journal: %v", err)
+	}
+	now = now.Add(time.Second) // 11:22:01
+	cmd := boardUpdate(t, model, tickMsg{at: now})
+	if cmd == nil {
+		t.Fatal("tick did not schedule the next tick/read")
+	}
+	runLiveCmd(t, model)
+	view = boardView(model)
+	for _, want := range []string{
+		"Статус: idle · turn 2",
+		"Активность: 11:21 · только что",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("live model after tick missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "tool read") {
+		t.Fatalf("completed turn still painted the old step/tool status:\n%s", view)
+	}
+
+	// r reloads state and schedules a live read in live mode.
+	if cmd := boardUpdate(t, model, boardKey('r', 0)); cmd == nil {
+		t.Fatal("r in live mode did not schedule a live read")
+	}
+}
+
+func TestModelLiveKeepsLastGoodOnErrorAndRecovers(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	now := liveTestNow()
+	home := t.TempDir()
+	statePath := filepath.Join(home, StateFileName)
+	seedLiveState(t, statePath, now)
+	path := writeLiveZstd(t, home, liveTestProject, liveTestSession, liveTestHeader(liveTestSession), liveRichEvents())
+	model := newLiveBoardModel(t, statePath, home, "", &now)
+	runLiveCmd(t, model)
+	if !strings.Contains(boardView(model), "Сессия: M20 live board") {
+		t.Fatalf("initial live view:\n%s", boardView(model))
+	}
+
+	// Corrupt the journal with a newer mtime: the last good frame stays painted
+	// and the error is shown; no panic and no state/Journal write.
+	if err := os.WriteFile(path, []byte("not a zstd journal"), 0o644); err != nil {
+		t.Fatalf("corrupt journal: %v", err)
+	}
+	corruptTime := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(path, corruptTime, corruptTime); err != nil {
+		t.Fatalf("touch corrupt: %v", err)
+	}
+	model.refreshLive(now.Add(2 * time.Second))
+	if model.liveErr == "" || !strings.Contains(model.liveErr, "not a Zstandard journal") {
+		t.Fatalf("liveErr = %q", model.liveErr)
+	}
+	view := boardView(model)
+	for _, want := range []string{
+		"Сессия: M20 live board",
+		"Статус: working · turn 2 · step 3 · tool read",
+		"Live: ошибка — live journal",
+		"not a Zstandard journal",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("error view missing %q:\n%s", want, view)
+		}
+	}
+
+	// Repairing the journal (newer mtime) clears the error on the next tick.
+	fixed := writeLiveZstdFile(t, filepath.Dir(path), liveTestHeader(liveTestSession), []string{
+		liveTestEvent(0, "session/title", 11, 21, 40, `{"title":"recovered live board"}`),
+	})
+	fixedTime := time.Now().Add(4 * time.Second)
+	if err := os.Chtimes(fixed, fixedTime, fixedTime); err != nil {
+		t.Fatalf("touch fixed: %v", err)
+	}
+	model.refreshLive(now.Add(3 * time.Second))
+	if model.liveErr != "" {
+		t.Fatalf("recovered liveErr = %q", model.liveErr)
+	}
+	view = boardView(model)
+	if !strings.Contains(view, "Сессия: recovered live board") || strings.Contains(view, "Live: ошибка") {
+		t.Fatalf("recovered view:\n%s", view)
+	}
+}
+
+func TestModelLiveTornTailAndMissingSession(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	now := liveTestNow()
+	home := t.TempDir()
+	statePath := filepath.Join(home, StateFileName)
+	seedLiveState(t, statePath, now)
+
+	// A home with no session yet: live mode paints dashes and the reason, and
+	// the state panes still work.
+	model := newLiveBoardModel(t, statePath, home, "", &now)
+	runLiveCmd(t, model)
+	view := boardView(model)
+	for _, want := range []string{
+		"lin 0.16.0  ·  board  ·  live",
+		"Сессия: —",
+		"Активность: —",
+		"Статус: unknown",
+		"Компакция: unknown",
+		"Live: no session journal found under",
+		"Проверь live-режим",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing-session view missing %q:\n%s", want, view)
+		}
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Fatalf("state seed disappeared: %v", err)
+	}
+
+	// A journal appears; the next read finds it.
+	directory := filepath.Join(home, "sessions", liveTestProject, liveTestSession)
+	base, err := testfixture.ZstdJournal(testfixture.RawRecord(liveTestHeader(liveTestSession)), liveRichEvents(), 2, 2)
+	if err != nil {
+		t.Fatalf("build journal: %v", err)
+	}
+	frame, err := testfixture.EncodeFrame([]byte(testfixture.EventLine(12, "turn/end", liveTestTime(11, 21, 30), `{"turn":2,"reason":{"kind":"completed"}}`) + "\n"))
+	if err != nil {
+		t.Fatalf("encode torn frame: %v", err)
+	}
+	tornPath := testfixture.WriteFile(t, directory, journal.LogFilename, append(append([]byte(nil), base...), frame[:len(frame)/2]...))
+	model.refreshLive(now.Add(time.Second))
+	view = boardView(model)
+	for _, want := range []string{
+		"Сессия: M20 live board",
+		"Активность: 11:21 · 1 мин назад · torn",
+		"Статус: working · turn 2 · step 3 · tool read",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("torn view missing %q:\n%s", want, view)
+		}
+	}
+	if _, err := os.Stat(tornPath); err != nil {
+		t.Fatalf("stat torn journal: %v", err)
+	}
+}
+
+func TestModelLiveRotationAndStaleResultOrdering(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	now := liveTestNow()
+	home := t.TempDir()
+	statePath := filepath.Join(home, StateFileName)
+	seedLiveState(t, statePath, now)
+	writeLiveZstd(t, home, liveTestProject, "session-old", liveTestHeader("session-old"), []string{
+		liveTestEvent(0, "session/title", 10, 1, 0, `{"title":"old session"}`),
+	})
+	model := newLiveBoardModel(t, statePath, home, "", &now)
+	runLiveCmd(t, model)
+	if !strings.Contains(boardView(model), "Сессия: old session") {
+		t.Fatalf("initial view:\n%s", boardView(model))
+	}
+
+	// A new session with a newer mtime becomes the latest target (rotation).
+	newerPath := writeLiveZstd(t, home, liveTestProject, "session-new", liveTestHeader("session-new"), []string{
+		liveTestEvent(0, "session/title", 10, 2, 0, `{"title":"new session"}`),
+	})
+	newer := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(newerPath, newer, newer); err != nil {
+		t.Fatalf("touch new session: %v", err)
+	}
+	model.refreshLive(now.Add(time.Second))
+	if !strings.Contains(boardView(model), "Сессия: new session") {
+		t.Fatalf("rotated view:\n%s", boardView(model))
+	}
+
+	// Out-of-order async results: an older sequence must not overwrite a newer one.
+	oldSnap := model.live
+	newSnap := &LiveSnapshot{Found: true, SessionID: "session-newer", Title: "newer async", Status: "idle", Compaction: LiveCompaction{Phase: "ok"}}
+	model.Update(liveResultMsg{seq: model.liveSeq + 2, snap: newSnap})
+	model.Update(liveResultMsg{seq: model.liveSeq + 1, snap: oldSnap})
+	if model.live != newSnap || !strings.Contains(boardView(model), "Сессия: newer async") {
+		t.Fatalf("stale live result overwrote a newer one:\n%s", boardView(model))
+	}
+}
+
+func TestModelLiveComposerStillWritesStateOnly(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	now := liveTestNow()
+	home := t.TempDir()
+	statePath := filepath.Join(home, StateFileName)
+	writeLiveZstd(t, home, liveTestProject, liveTestSession, liveTestHeader(liveTestSession), liveRichEvents())
+	model := newLiveBoardModel(t, statePath, home, "", &now)
+	runLiveCmd(t, model)
+
+	// No state file existed before the note; live observation created none.
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("live read created a state file: %v", err)
+	}
+	boardUpdate(t, model, boardKey('n', 0))
+	boardUpdate(t, model, boardText("заметка в live"))
+	boardUpdate(t, model, boardKey(tea.KeyEnter, 0))
+	if model.stateErr != "" {
+		t.Fatalf("composer state error: %s", model.stateErr)
+	}
+	state, exists, err := Load(statePath)
+	if err != nil || !exists || len(state.Notes) != 1 || state.Notes[0].Text != "заметка в live" {
+		t.Fatalf("note not saved: exists=%t err=%v state=%+v", exists, err, state)
+	}
+	view := boardView(model)
+	for _, want := range []string{"заметка в live", "Сессия: M20 live board", "Статус: working · turn 2 · step 3 · tool read"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("live composer view missing %q:\n%s", want, view)
+		}
+	}
+}
+
+// TestProgramLiveRefreshAndQuit runs the real bubbletea program in live mode:
+// the initial asynchronous journal read must reach the frame before q quits.
+// No TTY, no network, temp home only.
+func TestProgramLiveRefreshAndQuit(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	now := liveTestNow()
+	home := t.TempDir()
+	statePath := filepath.Join(home, StateFileName)
+	seedLiveState(t, statePath, now)
+	writeLiveZstd(t, home, liveTestProject, liveTestSession, liveTestHeader(liveTestSession), liveRichEvents())
+	inputReader, inputWriter := io.Pipe()
+	t.Cleanup(func() { inputWriter.Close() })
+
+	model := NewModel(Options{
+		StatePath:       statePath,
+		Version:         "0.16.0",
+		Live:            true,
+		LiveHome:        home,
+		RefreshInterval: 50 * time.Millisecond,
+	})
+	program := tea.NewProgram(model,
+		tea.WithInput(inputReader),
+		tea.WithOutput(io.Discard),
+		tea.WithoutRenderer(),
+		tea.WithWindowSize(120, 24),
+	)
+	finished := make(chan tea.Model, 1)
+	runErrors := make(chan error, 1)
+	go func() {
+		final, runErr := program.Run()
+		finished <- final
+		runErrors <- runErr
+	}()
+
+	// Let the program start and complete the first async live read, then quit.
+	time.Sleep(600 * time.Millisecond)
+	if _, err := io.WriteString(inputWriter, "q"); err != nil {
+		t.Fatalf("write q: %v", err)
+	}
+	var final tea.Model
+	select {
+	case final = <-finished:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the live board program did not exit after q")
+	}
+	if runErr := <-runErrors; runErr != nil {
+		t.Fatalf("program run: %v", runErr)
+	}
+	frame := final.View().Content
+	for _, want := range []string{
+		"lin 0.16.0  ·  board  ·  live",
+		"Проверь live-режим",
+		"Сессия: M20 live board",
+		"Статус: working · turn 2 · step 3 · tool read",
+		"Компакция: compacted · 1 ·",
+	} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("live program final frame missing %q:\n%s", want, frame)
+		}
 	}
 }

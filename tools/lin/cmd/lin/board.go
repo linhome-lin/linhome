@@ -19,11 +19,12 @@ import (
 	"github.com/linhome/lin/internal/tui"
 )
 
-const boardUsage = `lin board — the minimal line board (M19: one screen, a status header and two panes; no browser)
+const boardUsage = `lin board — the minimal line board (M19 snapshot + M20 read-only live observation; no browser)
 
 usage:
-  lin board [state flags]                        open the TUI
-  lin board status [--json] [state flags]        print the state and computed header text
+  lin board [--live [--session <id>]] [state flags]   open the TUI
+  lin board status [--live] [--session <id>] [--json] [state flags]
+                                                 print the state and computed header text
   lin board note add <text...> [--from <name>]   add a note from Dima to "Окно для тебя" (unread)
   lin board note read <id> | --all               mark note(s) read by Lin
   lin board task set <text...> | task clear      set/clear "Сейчас:" in "Окно для меня"
@@ -32,6 +33,7 @@ usage:
   lin board worklog add <text...>                append to "Журнал работы"
   lin board context set --phase <p> [--percent <n>] [--note <text>]
                                                  set the context/compaction status
+  lin board context clear                        clear the explicit context override (live falls back to the journal)
   lin board brain set --mode local|remote|unknown [--provider <id>] [--model <id>]
                     [--balance <n> [--currency <code>]]
                                                  set the route/account header snapshot
@@ -40,6 +42,11 @@ usage:
 state flags (every command):
   --home <dir>    base home (default: $LIN_HOME, else <cwd>/.lin-home)
   --state <file>  state file (default: $LIN_BOARD_STATE, else <home>/board-state.json)
+
+live flags (TUI and status only):
+  --live          read-only observation of the newest v4 session journal under
+                  <home>/sessions (or the session pinned by --session)
+  --session <id>  pin one session id (requires --live; default: newest journal by mtime)
 
 --until accepts HH:MM (the next local occurrence: today if still ahead, else
 tomorrow) or an RFC3339 instant; the file stores UTC RFC3339. A busy state whose
@@ -52,23 +59,42 @@ atomically (temp file + fsync + rename). There is no database, no network call,
 and no provider spend. The board refuses any state path that overlaps a live
 home (DSH_HOME, ~/.dsh, C:\Linhome\home, C:\Linhome).
 
+--live adds a read-only journal observation: no write, no lease, no network. It
+derives the route/provider/model from request/header rows (fallbacks:
+request/context, model/selection), the session title, last activity, current
+turn/step/status and latest tool call, context pressure (last request/context
+window + last assistant usage), and the compaction phase (start/summary/end).
+The state file stays authoritative for Dima's notes, availability, task, worklog,
+and explicit overrides: a state brain/context set with the CLI wins; live-only
+facts come from the journal. "context clear" and "brain set --mode unknown" remove
+an override. A copied/staged home is allowed; a path overlapping a live home or a
+live journal path is refused (exit 4), and the journal is never written.
+
 TUI keys: q (or ctrl+c) quit; r reload; n or enter opens the note composer;
 enter saves the note from Dima; esc cancels; while typing, ctrl+c cancels the
 composer. The board re-reads the state file every second, so CLI updates appear
-live. A malformed state file shows an error screen until it is fixed and r is
-pressed.
+live. With --live it polls the journal on the same ~1s tick (path/mtime cache;
+asynchronous decode, so the screen never blocks), keeps the last good snapshot on
+a read error, shows a torn final frame from its complete prefix, and follows
+rotation to a newer session journal. A malformed state file shows an error screen
+until it is fixed and r is pressed.
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,
             3 state data error (malformed JSON, schema, or values), 4 safety refusal
 `
 
-const boardStatusUsage = `usage: lin board status [--state <file>|--home <dir>] [--json]
+const boardStatusUsage = `usage: lin board status [--live] [--session <id>] [--state <file>|--home <dir>] [--json]
 
 Read-only. Prints the state path, whether the file exists, the schema version,
 update time, the computed brain and availability text, the current task, the
 context/compaction status, the note count (with unread count and unread ids), and
-the worklog count. --json emits the raw state plus the computed text fields
-(statePath, stateExists, brainText, availabilityText, contextText, unread).
+the worklog count. With --live it also prints the read-only journal observation:
+session id, journal path, title, live route (provider/model + source), live
+context, last activity, status/step/tool summary and compaction phase. --json
+emits the raw state plus the computed text fields (statePath, stateExists,
+brainText, routeText, availabilityText, contextText, unread) and, with --live, the
+full live snapshot (sessionId, title, provider, model, mode, route, routeSource,
+status, turn, step, latestTool, activity, context, compaction).
 `
 
 const boardNoteUsage = `lin board note — notes from Dima to Lin ("Окно для тебя")
@@ -115,12 +141,18 @@ newest-first). The worklog keeps the latest 100 entries.
 
 const boardContextUsage = `lin board context — context/compaction status in "Окно для меня"
 
-usage: lin board context set --phase <phase> [--percent <n>] [--note <text>] [state flags]
+usage:
+  lin board context set --phase <phase> [--percent <n>] [--note <text>] [state flags]
+  lin board context clear [state flags]
 
 Replaces the context/compaction status. --phase is required and free-form (for
 example ok, working, compacting, compacted, high); --percent is optional and
 bounded to 0..100; --note is optional free text (for example "12k/32k"). Omitted
 --percent and --note are cleared: every run is a full replace.
+
+clear empties the explicit snapshot. In --live mode the board then falls back to
+context derived from the journal (window, billed prompt tokens, percent); without
+a journal the "Контекст:" line renders "—" again.
 `
 
 const boardBrainUsage = `lin board brain — the route/account snapshot in the status header
@@ -186,6 +218,27 @@ func boardCommonFlags() map[string]flagSpec {
 	}
 }
 
+// resolveBoardHome resolves the base home: --home > $LIN_HOME > <cwd>/.lin-home.
+// It does not fence the result; each caller fences the exact path it will use.
+func resolveBoardHome(flags *parsedFlags) (string, error) {
+	home := strings.TrimSpace(flags.values["home"])
+	if home == "" {
+		home = strings.TrimSpace(os.Getenv("LIN_HOME"))
+	}
+	if home == "" {
+		workingDirectory, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("resolve working directory: %w", err)
+		}
+		home = filepath.Join(workingDirectory, ".lin-home")
+	}
+	absolute, err := filepath.Abs(home)
+	if err != nil {
+		return "", fmt.Errorf("resolve home %q: %w", home, err)
+	}
+	return filepath.Clean(absolute), nil
+}
+
 // resolveBoardState resolves the state file path:
 //
 //	--state > $LIN_BOARD_STATE > <home>/board-state.json
@@ -199,16 +252,9 @@ func resolveBoardState(flags *parsedFlags) (string, error) {
 		candidate = strings.TrimSpace(os.Getenv("LIN_BOARD_STATE"))
 	}
 	if candidate == "" {
-		home := strings.TrimSpace(flags.values["home"])
-		if home == "" {
-			home = strings.TrimSpace(os.Getenv("LIN_HOME"))
-		}
-		if home == "" {
-			workingDirectory, err := os.Getwd()
-			if err != nil {
-				return "", fmt.Errorf("resolve working directory: %w", err)
-			}
-			home = filepath.Join(workingDirectory, ".lin-home")
+		home, err := resolveBoardHome(flags)
+		if err != nil {
+			return "", err
 		}
 		candidate = filepath.Join(home, board.StateFileName)
 	}
@@ -217,21 +263,40 @@ func resolveBoardState(flags *parsedFlags) (string, error) {
 		return "", fmt.Errorf("resolve state path %q: %w", candidate, err)
 	}
 	absolute = filepath.Clean(absolute)
-	if err := boardFencePath(absolute); err != nil {
+	if err := boardFencePath(absolute, "state path"); err != nil {
 		return "", err
 	}
 	return absolute, nil
 }
 
-// boardFencePath refuses any state path inside (or containing) a live home or
-// live journal root.
-func boardFencePath(path string) error {
+// resolveLiveHome resolves the home observed by --live (--home > $LIN_HOME >
+// <cwd>/.lin-home), makes it absolute, and refuses a path overlapping a live
+// home or a live journal root before any journal is touched. A copied/staged
+// home is allowed; C:\Linhome, DSH_HOME, ~/.dsh and live journal roots are not.
+func resolveLiveHome(flags *parsedFlags) (string, error) {
+	home, err := resolveBoardHome(flags)
+	if err != nil {
+		return "", err
+	}
+	if err := boardFencePath(home, "live home"); err != nil {
+		return "", err
+	}
+	if err := boardFencePath(filepath.Join(home, "sessions"), "live journal root"); err != nil {
+		return "", err
+	}
+	return home, nil
+}
+
+// boardFencePath refuses any path inside (or containing) a live home or a live
+// journal root. what names the path in the refusal ("state path", "live home",
+// "live journal root").
+func boardFencePath(path, what string) error {
 	if journal.IsLiveJournalPath(path) {
-		return journal.Refusalf("refusing state path %s: it is a live journal path", path)
+		return journal.Refusalf("refusing %s %s: it is a live journal path", what, path)
 	}
 	for _, live := range local.LiveHomes() {
 		if journal.IsPathWithin(path, live) || journal.IsPathWithin(live, path) {
-			return journal.Refusalf("refusing state path %s: it overlaps the live home %s; choose an isolated directory", path, live)
+			return journal.Refusalf("refusing %s %s: it overlaps the live home %s; choose an isolated directory", what, path, live)
 		}
 	}
 	return nil
@@ -260,13 +325,17 @@ func saveBoardState(path string, state *board.State) error {
 }
 
 // runBoardTUI starts the bubbletea board. It is read-only until Dima adds a
-// note; the state path is fenced before the terminal is taken over.
+// note; the state path and, with --live, the observed live home are fenced
+// before the terminal is taken over.
 func runBoardTUI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if wantsHelp(args) {
 		fmt.Fprint(stdout, boardUsage)
 		return exitOK
 	}
-	flags, err := parseFlags(args, boardCommonFlags())
+	spec := boardCommonFlags()
+	spec["live"] = flagSpec{kind: flagBool}
+	spec["session"] = flagSpec{kind: flagValue}
+	flags, err := parseFlags(args, spec)
 	if err != nil {
 		fmt.Fprintf(stderr, "lin board: %v\n\n%s", err, boardUsage)
 		return exitUsage
@@ -275,14 +344,39 @@ func runBoardTUI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "lin board: unexpected arguments %q; use a subcommand like \"lin board note add\" or run \"lin board --help\"\n", strings.Join(flags.positional, " "))
 		return exitUsage
 	}
+	live := flags.bools["live"]
+	sessionID := strings.TrimSpace(flags.values["session"])
+	if sessionID != "" && !live {
+		return boardFail(stderr, usagef("--session requires --live"))
+	}
 	statePath, err := resolveBoardState(flags)
 	if err != nil {
 		return boardFail(stderr, err)
 	}
-	model := board.NewModel(board.Options{
+	options := board.Options{
 		StatePath: statePath,
 		Version:   journal.Version,
-	})
+	}
+	if live {
+		liveHome, homeErr := resolveLiveHome(flags)
+		if homeErr != nil {
+			return boardFail(stderr, homeErr)
+		}
+		if sessionID != "" {
+			// Fail fast on a pinned session that is not stored under the home,
+			// before taking over the terminal; auto-discovery may legitimately
+			// find no session yet and shows "not found" on the live board.
+			if _, _, found, discoverErr := board.DiscoverLiveJournal(liveHome, sessionID); discoverErr != nil {
+				return boardFail(stderr, discoverErr)
+			} else if !found {
+				return boardFail(stderr, usagef("live session %q not found under %s", sessionID, journal.SessionsRoot(liveHome)))
+			}
+		}
+		options.Live = true
+		options.LiveHome = liveHome
+		options.LiveSessionID = sessionID
+	}
+	model := board.NewModel(options)
 	program := tea.NewProgram(model, tea.WithInput(stdin), tea.WithOutput(stdout))
 	if _, runErr := program.Run(); runErr != nil {
 		if errors.Is(runErr, tea.ErrInterrupted) {
@@ -302,6 +396,8 @@ func runBoardStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	spec := boardCommonFlags()
 	spec["json"] = flagSpec{kind: flagBool}
+	spec["live"] = flagSpec{kind: flagBool}
+	spec["session"] = flagSpec{kind: flagValue}
 	flags, err := parseFlags(args, spec)
 	if err != nil {
 		return boardFail(stderr, err)
@@ -309,15 +405,37 @@ func runBoardStatus(args []string, stdout, stderr io.Writer) int {
 	if len(flags.positional) != 0 {
 		return boardFail(stderr, usagef("status takes no positional arguments (got %q)", strings.Join(flags.positional, " ")))
 	}
+	live := flags.bools["live"]
+	sessionID := strings.TrimSpace(flags.values["session"])
+	if sessionID != "" && !live {
+		return boardFail(stderr, usagef("--session requires --live"))
+	}
 	path, err := resolveBoardState(flags)
 	if err != nil {
 		return boardFail(stderr, err)
+	}
+	now := time.Now()
+	var liveHome string
+	if live {
+		// Fence the observed home before any file is read (the state path was
+		// already fenced above).
+		liveHome, err = resolveLiveHome(flags)
+		if err != nil {
+			return boardFail(stderr, err)
+		}
 	}
 	state, exists, err := board.Load(path)
 	if err != nil {
 		return boardFail(stderr, err)
 	}
-	status := board.BuildStatus(state, path, exists, time.Now(), time.Local)
+	var liveSnapshot *board.LiveSnapshot
+	if live {
+		liveSnapshot, err = board.ReadLive(board.LiveOptions{Home: liveHome, SessionID: sessionID, Now: now})
+		if err != nil {
+			return boardFail(stderr, err)
+		}
+	}
+	status := board.BuildStatusWithLive(state, path, exists, now, time.Local, liveSnapshot)
 	if flags.bools["json"] {
 		return writeJSON(stdout, stderr, status)
 	}
@@ -336,7 +454,38 @@ func runBoardStatus(args []string, stdout, stderr io.Writer) int {
 	printField(stdout, "context", boardOrNone(status.ContextText))
 	printField(stdout, "notes", boardNotesSummary(status))
 	printField(stdout, "worklog", boardWorklogSummary(status))
+	if live {
+		printBoardLiveFields(stdout, status, liveHome, now)
+	}
 	return exitOK
+}
+
+// printBoardLiveFields appends the read-only journal observation to the human
+// `lin board status --live` output. All journal-derived strings are
+// terminal-sanitized before printing; --json never passes through this path.
+func printBoardLiveFields(stdout io.Writer, status board.Status, liveHome string, now time.Time) {
+	printField(stdout, "live", "yes (read-only journal observation; no control, no network)")
+	printField(stdout, "live-home", liveHome)
+	if status.Live == nil || !status.Live.Found {
+		printField(stdout, "session", "<none>")
+		if status.Live != nil && strings.TrimSpace(status.Live.Error) != "" {
+			printField(stdout, "live-note", tui.SanitizeTerminalLine(status.Live.Error))
+		}
+		return
+	}
+	live := status.Live
+	printField(stdout, "session", tui.SanitizeTerminalLine(live.SessionID))
+	printField(stdout, "journal", live.JournalPath)
+	printField(stdout, "title", boardOrNone(tui.SanitizeTerminalLine(live.Title)))
+	printField(stdout, "live-route", tui.SanitizeTerminalLine(board.FormatLiveRoute(live)))
+	liveContext := board.FormatLiveContext(live)
+	if strings.TrimSpace(liveContext) == "" {
+		liveContext = "unknown"
+	}
+	printField(stdout, "live-context", tui.SanitizeTerminalLine(liveContext))
+	printField(stdout, "activity", boardOrNone(board.FormatLiveActivity(live, now, time.Local)))
+	printField(stdout, "status", board.FormatLiveStatus(live))
+	printField(stdout, "compaction", board.FormatLiveCompaction(live, now, time.Local))
 }
 
 // boardNotesSummary renders "N (U unread: id, ...)" for the human status line.
@@ -699,6 +848,29 @@ func runBoardContext(args []string, stdout, stderr io.Writer) int {
 			return boardFail(stderr, err)
 		}
 		printField(stdout, "context", tui.SanitizeTerminalLine(board.FormatContext(state.Context)))
+		printField(stdout, "state", path)
+		return exitOK
+	case "clear":
+		if wantsHelp(args[1:]) {
+			fmt.Fprint(stdout, boardContextUsage)
+			return exitOK
+		}
+		flags, err := parseFlags(args[1:], boardCommonFlags())
+		if err != nil {
+			return boardFail(stderr, err)
+		}
+		if len(flags.positional) != 0 {
+			return boardFail(stderr, usagef("context clear takes no positional arguments"))
+		}
+		path, state, err := loadBoardForUpdate(flags)
+		if err != nil {
+			return boardFail(stderr, err)
+		}
+		state.ClearContext(time.Now())
+		if err := saveBoardState(path, state); err != nil {
+			return boardFail(stderr, err)
+		}
+		printField(stdout, "context", "<none>")
 		printField(stdout, "state", path)
 		return exitOK
 	default:

@@ -46,7 +46,7 @@ func renderFixtureState() *State {
 // (UTC keeps the expected timestamps independent of the test host's timezone).
 func renderFixture() RenderOptions {
 	return RenderOptions{
-		Version:     "0.15.0",
+		Version:     "0.16.0",
 		StatePath:   filepath.Join("home", "board-state.json"),
 		State:       renderFixtureState(),
 		StateExists: true,
@@ -133,7 +133,7 @@ func TestRenderGoldenSideBySide(t *testing.T) {
 		t.Fatalf("side-by-side golden does not put both pane titles on one line:\n%s", rendered)
 	}
 	for _, want := range []string{
-		"lin 0.15.0  ·  board",
+		"lin 0.16.0  ·  board",
 		"brain: remote · deepseek/deepseek-flash · balance: 12.50 USD",
 		"Занят до 14:30 — Работаю. Можешь писать",
 		"Окно для тебя · непрочитано: 1",
@@ -599,5 +599,281 @@ func TestRenderNoColorFlagIsHonored(t *testing.T) {
 	options.NoColor = true
 	if rendered := Render(options); strings.ContainsRune(rendered, 0x1b) {
 		t.Fatalf("NoColor render contains ESC")
+	}
+}
+
+// liveRenderFixture builds the deterministic M20 live render: a fixed journal
+// (liveRichEvents) with no state brain/context overrides, so the header route
+// and "Окно для меня" context/route/activity/status/compaction all come from the
+// journal. Notes, availability, task and worklog still come from the state file.
+func liveRenderFixture(t *testing.T) RenderOptions {
+	t.Helper()
+	home := t.TempDir()
+	writeLiveZstd(t, home, liveTestProject, liveTestSession, liveTestHeader(liveTestSession), liveRichEvents())
+	live, err := ReadLive(LiveOptions{Home: home, Now: liveTestNow()})
+	if err != nil {
+		t.Fatalf("ReadLive golden fixture: %v", err)
+	}
+	return RenderOptions{
+		Version:     "0.16.0",
+		StatePath:   filepath.Join("home", "board-state.json"),
+		StateExists: true,
+		Now:         liveTestNow(),
+		Loc:         time.UTC,
+		Width:       120,
+		Height:      24,
+		NoColor:     true,
+		Live:        live,
+		LiveMode:    true,
+		State: &State{
+			SchemaVersion: SchemaVersion,
+			Availability: Availability{
+				State: AvailabilityBusy,
+				Until: "2026-12-15T14:30:00Z",
+				Note:  "Работаю. Можешь писать",
+			},
+			Notes: []Note{
+				{ID: "n-1", From: "Dima", Text: "Сделай board.", CreatedAt: "2026-12-15T10:05:00Z", Read: true},
+				{ID: "n-2", From: "Dima", Text: "Не забудь про тесты.", CreatedAt: "2026-12-15T11:20:00Z", Read: false},
+			},
+			Task: "M20 live board",
+			Worklog: []WorklogEntry{
+				{At: "2026-12-15T10:50:00Z", Text: "Прочитал M7-TUI и M18-WORKER"},
+				{At: "2026-12-15T11:20:00Z", Text: "Пишу internal/board"},
+			},
+		},
+	}
+}
+
+func TestRenderGoldenLive(t *testing.T) {
+	options := liveRenderFixture(t)
+	rendered := goldenRender(t, "live_120x24.txt", options)
+	lines := assertFrameShape(t, rendered, 120, 24)
+	// Both pane titles sit on one border row (side-by-side at 120 columns).
+	together := false
+	for _, line := range lines {
+		if strings.Contains(line, notesPaneTitle) && strings.Contains(line, minePaneTitle) {
+			together = true
+		}
+	}
+	if !together {
+		t.Fatalf("live golden does not put both pane titles on one line:\n%s", rendered)
+	}
+	for _, want := range []string{
+		"lin 0.16.0  ·  board  ·  live",
+		"brain: remote · deepseek-official/deepseek-flash · balance: unknown",
+		"Занят до 14:30 — Работаю. Можешь писать",
+		"Окно для тебя · непрочитано: 1",
+		"● 11:20  Dima",
+		"Не забудь про тесты.",
+		"Сейчас: M20 live board",
+		"Маршрут: remote · deepseek-official/deepseek-flash",
+		"Контекст: working · 43% · 21k/49k",
+		"Сессия: M20 live board",
+		"Активность: 11:21 · 1 мин назад",
+		"Статус: working · turn 2 · step 3 · tool read",
+		"Компакция: compacted · 1 · 11:15",
+		"Журнал работы:",
+		"11:20  Пишу internal/board",
+		"10:50  Прочитал M7-TUI и M18-WORKER",
+		"state: board-state.json  ·  r обновить  ·  n/enter заметка  ·  q выход",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("live golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "\x1b") {
+		t.Fatalf("live golden contains an escape byte")
+	}
+}
+
+func TestRenderLiveMissingSession(t *testing.T) {
+	options := liveRenderFixture(t)
+	options.Width = 120
+	options.Height = 20
+	options.State = &State{
+		SchemaVersion: SchemaVersion,
+		Availability:  Availability{State: AvailabilityFree},
+		Notes:         []Note{{ID: "n-1", From: "Dima", Text: "Ты тут?", CreatedAt: "2026-12-15T10:05:00Z"}},
+	}
+	options.Live = &LiveSnapshot{
+		Found:      false,
+		Error:      "no session journal found under /tmp/lin-copy/home/sessions",
+		Status:     "unknown",
+		Compaction: LiveCompaction{Phase: "unknown"},
+	}
+	rendered := Render(options)
+	lines := assertFrameShape(t, rendered, 120, 20)
+	_ = lines
+	for _, want := range []string{
+		"lin 0.16.0  ·  board  ·  live",
+		"brain: unknown",
+		"Сейчас: —",
+		"Маршрут: unknown",
+		"Контекст: unknown",
+		"Сессия: —",
+		"Активность: —",
+		"Статус: unknown",
+		"Компакция: unknown",
+		"Live: no session journal found under",
+		"/tmp/lin-copy/home/sessions",
+		"Ты тут?",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing-session live render missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "баланс") || strings.Contains(rendered, "balance") {
+		t.Fatalf("missing-session live render mentions a balance:\n%s", rendered)
+	}
+}
+
+func TestRenderLiveErrorKeepsLastGood(t *testing.T) {
+	options := liveRenderFixture(t)
+	options.Width = 120
+	options.Height = 22
+	options.LiveErr = "live journal /tmp/home/sessions/p/s/session.v4.jsonl.zstd: not a Zstandard journal\x1b[31m"
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 120, 22)
+	// The last good snapshot stays on screen...
+	for _, want := range []string{
+		"Сессия: M20 live board",
+		"Активность: 11:21 · 1 мин назад",
+		"Статус: working · turn 2 · step 3 · tool read",
+		"Компакция: compacted · 1 · 11:15",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("live error render lost last good %q:\n%s", want, rendered)
+		}
+	}
+	// ...and the read error is shown, sanitized.
+	if !strings.Contains(rendered, "Live: ошибка — live journal") || !strings.Contains(rendered, "not a Zstandard journal") {
+		t.Fatalf("live error line missing:\n%s", rendered)
+	}
+	if strings.ContainsRune(rendered, 0x1b) {
+		t.Fatalf("live error render kept an ESC byte")
+	}
+
+	// With no last good snapshot, the error line is still painted and the live
+	// fields degrade to dashes/unknown rather than crashing.
+	options = liveRenderFixture(t)
+	options.Width = 120
+	options.Height = 22
+	options.Live = nil
+	options.LiveErr = "live sessions root /tmp/x/sessions: permission denied"
+	rendered = Render(options)
+	assertFrameShape(t, rendered, 120, 22)
+	for _, want := range []string{
+		"Сессия: —",
+		"Статус: unknown",
+		"Компакция: unknown",
+		"Live: ошибка — live sessions root",
+		"permission denied",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("no-good-snapshot live error missing %q:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestRenderLiveExplicitStateOverridesWin(t *testing.T) {
+	options := liveRenderFixture(t)
+	options.Height = 24
+	percent := 34
+	options.State.Brain = Brain{
+		Mode:     ModeRemote,
+		Provider: "deepseek",
+		Model:    "deepseek-flash",
+		Balance:  &Balance{Remaining: 12.5, Currency: "USD"},
+	}
+	options.State.Context = Context{Phase: "working", Percent: &percent, Note: "12k/32k"}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 120, 24)
+	for _, want := range []string{
+		"brain: remote · deepseek/deepseek-flash · balance: 12.50 USD",
+		"Маршрут: remote · deepseek/deepseek-flash",
+		"Контекст: working · 34% · 12k/32k",
+		// Live-only facts still come from the journal.
+		"Сессия: M20 live board",
+		"Активность: 11:21 · 1 мин назад",
+		"Статус: working · turn 2 · step 3 · tool read",
+		"Компакция: compacted · 1 · 11:15",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("override live render missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "deepseek-official/deepseek-flash") {
+		t.Fatalf("override render leaked the live route over the explicit state brain:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "21k/49k") || strings.Contains(rendered, "43%") {
+		t.Fatalf("override render leaked live context over the explicit state context:\n%s", rendered)
+	}
+}
+
+func TestRenderLiveSanitizesJournalText(t *testing.T) {
+	options := liveRenderFixture(t)
+	options.Height = 22
+	options.Live = &LiveSnapshot{
+		Found:      true,
+		SessionID:  "session-\x1b[31mevil",
+		Title:      "ti\x1b[31mtle\u202e",
+		Provider:   "prov\x1b]52;c;c2VjcmV0\x07ider",
+		Model:      "m\x1b[2Jodel",
+		Route:      "remote · prov\x1b]52;c;c2VjcmV0\x07ider/m\x1b[2Jodel",
+		Status:     "working",
+		Turn:       1,
+		TurnOpen:   true,
+		LatestTool: &LiveTool{Name: "to\x1b[31mol"},
+		Activity:   LiveActivity{LastAtMs: liveTestTime(11, 21, 0)},
+		Compaction: LiveCompaction{Phase: "error", Error: "bad\x1b]8;;https://evil.example\x1b\\err"},
+		Context:    LiveContext{Phase: "working", Tokens: 100, Window: 1000, Note: "100/1k"},
+	}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 120, 22)
+	if strings.ContainsRune(rendered, 0x1b) {
+		t.Fatalf("live render contains an ESC byte:\n%q", rendered)
+	}
+	for _, payload := range []string{"c2VjcmV0", "evil.example", "\u202e", "https://"} {
+		if strings.Contains(rendered, payload) {
+			t.Fatalf("live render leaked escaped payload %q:\n%q", payload, rendered)
+		}
+	}
+	for _, want := range []string{"title", "provider", "model", "tool", "bad", "err"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("sanitized live render lost %q:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestRenderLiveFrameShapeAcrossSizes(t *testing.T) {
+	base := liveRenderFixture(t)
+	for _, width := range []int{40, 56, 79, 80, 100, 140} {
+		for _, height := range []int{14, 20, 24, 40} {
+			for _, composer := range []bool{false, true} {
+				options := base
+				options.Width = width
+				options.Height = height
+				options.Composer = composer
+				options.ComposerValue = "заметка"
+				options.ComposerCursor = len([]rune(options.ComposerValue))
+				rendered := Render(options)
+				lines := assertFrameShape(t, rendered, width, height)
+				if !strings.Contains(rendered, notesPaneTitle) || !strings.Contains(rendered, minePaneTitle) {
+					t.Fatalf("width=%d height=%d composer=%t lost a pane title:\n%s", width, height, composer, rendered)
+				}
+				if !strings.Contains(rendered, "lin 0.16.0  ·  board  ·  live") {
+					t.Fatalf("width=%d height=%d lost the live identity:\n%s", width, height, rendered)
+				}
+				last := lines[len(lines)-1]
+				if composer {
+					if !strings.Contains(last, "enter сохранить  ·  esc отмена") {
+						t.Fatalf("width=%d height=%d footer = %q", width, height, last)
+					}
+				} else if !strings.Contains(last, "q выход") {
+					t.Fatalf("width=%d height=%d footer = %q", width, height, last)
+				}
+			}
+		}
 	}
 }

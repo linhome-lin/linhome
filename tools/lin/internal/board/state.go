@@ -533,6 +533,14 @@ func (s *State) SetContext(phase string, percent *int, note string, now time.Tim
 	return nil
 }
 
+// ClearContext empties the explicit context/compaction snapshot. In live mode
+// the board then falls back to journal-derived context; without a journal the
+// "Контекст:" line renders "—" again.
+func (s *State) ClearContext(now time.Time) {
+	s.Context = Context{}
+	s.touch(now)
+}
+
 // SetBrain replaces the route/account snapshot. Mode is "local", "remote", or
 // "unknown" (stored as absent). A balance is accepted only for a remote
 // (rented) brain; local and unknown reject it so the header never shows a

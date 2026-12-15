@@ -32,10 +32,25 @@ type Options struct {
 	// RefreshInterval is how often the TUI reloads the state file and advances
 	// the clock (default 1s).
 	RefreshInterval time.Duration
+	// Live enables M20 read-only observation of a home's newest v4 session
+	// journal. The reader never writes the home or its journals and takes no
+	// lease. LiveHome is the home whose sessions/ root is observed; LiveSessionID
+	// pins one session (empty selects the newest journal by mtime).
+	Live          bool
+	LiveHome      string
+	LiveSessionID string
 }
 
 // tickMsg is the periodic refresh tick.
 type tickMsg struct{ at time.Time }
+
+// liveResultMsg is one asynchronous journal-read result. The sequence guards
+// against an older read overwriting a newer one.
+type liveResultMsg struct {
+	seq  uint64
+	snap *LiveSnapshot
+	err  error
+}
 
 // Model is the bubbletea model of `lin board`. Rendering is read-only except
 // for one write path: the note composer, which appends one note to the state
@@ -52,6 +67,12 @@ type Model struct {
 	state    *State
 	exists   bool
 	stateErr string
+
+	liveReader  *LiveReader
+	live        *LiveSnapshot
+	liveErr     string
+	liveSeq     uint64
+	liveApplied uint64
 
 	notice      string
 	noticeErr   bool
@@ -77,18 +98,33 @@ func NewModel(options Options) *Model {
 	if options.RefreshInterval <= 0 {
 		options.RefreshInterval = defaultRefreshInterval
 	}
-	return &Model{
+	model := &Model{
 		opts:   options,
 		now:    options.Now,
 		loc:    options.Loc,
 		editor: tui.NewEditor(),
 	}
+	if options.Live {
+		model.liveReader = NewLiveReader(LiveOptions{
+			Home:      options.LiveHome,
+			SessionID: options.LiveSessionID,
+		})
+	}
+	return model
 }
 
-// Init loads the state file once and starts the refresh clock.
+// Init loads the state file once, starts the refresh clock, and — in live mode
+// — launches the first asynchronous journal read.
 func (m *Model) Init() tea.Cmd {
 	m.reload()
-	return m.tickCmd()
+	cmds := []tea.Cmd{m.tickCmd()}
+	if cmd := m.liveCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	if len(cmds) == 1 {
+		return cmds[0]
+	}
+	return tea.Batch(cmds...)
 }
 
 // tickCmd schedules the next refresh tick.
@@ -98,6 +134,48 @@ func (m *Model) tickCmd() tea.Cmd {
 		interval = defaultRefreshInterval
 	}
 	return tea.Tick(interval, func(at time.Time) tea.Msg { return tickMsg{at: at} })
+}
+
+// liveCmd schedules one asynchronous journal read. It returns nil in
+// snapshot-only mode. The read runs in a bubbletea command goroutine, so a
+// large or momentarily corrupt journal never blocks the event loop; the last
+// good snapshot stays painted until the result arrives.
+func (m *Model) liveCmd() tea.Cmd {
+	if m.liveReader == nil {
+		return nil
+	}
+	m.liveSeq++
+	seq := m.liveSeq
+	now := m.now()
+	return func() tea.Msg {
+		snap, err := m.liveReader.Read(now)
+		return liveResultMsg{seq: seq, snap: snap, err: err}
+	}
+}
+
+// applyLive folds one journal-read result into the model. A read error keeps
+// the last good snapshot (if any) and records the error for the "Live:" line; a
+// successful read replaces both. A Found=false snapshot is a successful read of
+// a home with no journal yet.
+func (m *Model) applyLive(snap *LiveSnapshot, err error) {
+	if err != nil {
+		m.liveErr = err.Error()
+		return
+	}
+	m.live = snap
+	m.liveErr = ""
+}
+
+// refreshLive performs one synchronous journal read. The TUI uses liveCmd
+// (asynchronous); tests and direct callers use this.
+func (m *Model) refreshLive(now time.Time) {
+	if m.liveReader == nil {
+		return
+	}
+	m.liveSeq++
+	m.liveApplied = m.liveSeq
+	snap, err := m.liveReader.Read(now)
+	m.applyLive(snap, err)
 }
 
 // View renders the current screen.
@@ -120,6 +198,9 @@ func (m *Model) View() tea.View {
 			Width:          m.width,
 			Height:         m.height,
 			NoColor:        !tui.ColorAllowed(),
+			Live:           m.live,
+			LiveMode:       m.liveReader != nil,
+			LiveErr:        m.liveErr,
 		})
 	}
 	view := tea.NewView(content)
@@ -153,7 +234,16 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.clearNotice()
 		}
 		m.reload()
+		if cmd := m.liveCmd(); cmd != nil {
+			return m, tea.Batch(m.tickCmd(), cmd)
+		}
 		return m, m.tickCmd()
+	case liveResultMsg:
+		if message.seq >= m.liveApplied {
+			m.liveApplied = message.seq
+			m.applyLive(message.snap, message.err)
+		}
+		return m, nil
 	}
 	return m, nil
 }
@@ -192,6 +282,7 @@ func (m *Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "r":
 			m.clearNotice()
 			m.reload()
+			return m, m.liveCmd()
 		}
 		return m, nil
 	}
@@ -207,7 +298,7 @@ func (m *Model) handleKey(message tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		m.clearNotice()
 		m.reload()
-		return m, nil
+		return m, m.liveCmd()
 	case "n":
 		return m.startComposer(), nil
 	}

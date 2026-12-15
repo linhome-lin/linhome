@@ -24,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15/M17 distributed line, M18 home/worker boundary, M19 line board)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15/M17 distributed line, M18 home/worker boundary, M19/M20 line board)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -34,7 +34,7 @@ usage:
   lin journal stitch <archive-dir> --out <file>
   lin chat [options] [task words...]
   lin tui [options]
-  lin board [status|note|task|busy|free|worklog|context|brain] [options]
+  lin board [status|note|task|busy|free|worklog|context|brain] [--live [--session <id>]] [options]
   lin compact --session-id <id> [options]
   lin local <list|check|fetch|start|stop|status|test> [options]
   lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
