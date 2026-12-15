@@ -6,3 +6,6 @@
 
 # default isolated workshop home (never the live DSH home)
 /.lin-home/
+
+# M19 board state if it is created directly in the module directory
+/board-state.json

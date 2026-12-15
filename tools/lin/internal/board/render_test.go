@@ -1,0 +1,603 @@
+package board
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/linhome/lin/internal/tui"
+)
+
+// renderFixtureState is the fixed side-by-side golden fixture: a rented brain
+// with a known balance, a busy line with a note, one unread and one read note,
+// a current task, context pressure, and two worklog entries.
+func renderFixtureState() *State {
+	percent := 34
+	return &State{
+		SchemaVersion: SchemaVersion,
+		UpdatedAt:     "2026-12-15T11:20:00Z",
+		Brain: Brain{
+			Mode:     ModeRemote,
+			Provider: "deepseek",
+			Model:    "deepseek-flash",
+			Balance:  &Balance{Remaining: 12.5, Currency: "USD"},
+		},
+		Availability: Availability{
+			State: AvailabilityBusy,
+			Until: "2026-12-15T14:30:00Z",
+			Note:  "Работаю. Можешь писать",
+		},
+		Notes: []Note{
+			{ID: "n-1", From: "Dima", Text: "Сделай board.", CreatedAt: "2026-12-15T10:05:00Z", Read: true},
+			{ID: "n-2", From: "Dima", Text: "Не забудь про тесты.", CreatedAt: "2026-12-15T11:20:00Z", Read: false},
+		},
+		Task: "M19 board: минимальный интерфейс",
+		Worklog: []WorklogEntry{
+			{At: "2026-12-15T10:50:00Z", Text: "Прочитал M7-TUI и M18-WORKER"},
+			{At: "2026-12-15T11:20:00Z", Text: "Пишу internal/board"},
+		},
+		Context: Context{Phase: "working", Percent: &percent, Note: "12k/32k", UpdatedAt: "2026-12-15T11:21:00Z"},
+	}
+}
+
+// renderFixture is the fixed clock/location/size shared by the golden renders
+// (UTC keeps the expected timestamps independent of the test host's timezone).
+func renderFixture() RenderOptions {
+	return RenderOptions{
+		Version:     "0.15.0",
+		StatePath:   filepath.Join("home", "board-state.json"),
+		State:       renderFixtureState(),
+		StateExists: true,
+		Now:         time.Date(2026, 12, 15, 11, 22, 0, 0, time.UTC),
+		Loc:         time.UTC,
+		Width:       100,
+		Height:      24,
+		NoColor:     true,
+	}
+}
+
+// localFixture is a local (non-rented) brain with a free line, one unread note,
+// a task, and context pressure; no balance is present.
+func localFixture() RenderOptions {
+	percent := 12
+	options := renderFixture()
+	options.Width = 80
+	options.Height = 18
+	options.State = &State{
+		SchemaVersion: SchemaVersion,
+		Brain:         Brain{Mode: ModeLocal, Provider: "local", Model: "qwen2.5-7b"},
+		Availability:  Availability{State: AvailabilityFree},
+		Notes:         []Note{{ID: "n-1", From: "Dima", Text: "Как дела?", CreatedAt: "2026-12-15T10:05:00Z"}},
+		Task:          "local chat",
+		Context:       Context{Phase: "ok", Percent: &percent, Note: "4k/8k"},
+	}
+	return options
+}
+
+// goldenRender compares one render against testdata/<name> (plus a trailing
+// newline in the file). Run `UPDATE_GOLDENS=1 go test ./internal/board -run
+// TestRenderGolden` after an intentional layout change and review the diff.
+func goldenRender(t *testing.T, name string, options RenderOptions) string {
+	t.Helper()
+	got := Render(options)
+	path := filepath.Join("testdata", name)
+	if os.Getenv("UPDATE_GOLDENS") == "1" {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatalf("create testdata: %v", err)
+		}
+		if err := os.WriteFile(path, []byte(got+"\n"), 0o644); err != nil {
+			t.Fatalf("write golden %s: %v", path, err)
+		}
+	}
+	wantBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read golden %s: %v (run with UPDATE_GOLDENS=1 to create it)", path, err)
+	}
+	want := strings.TrimSuffix(string(wantBytes), "\n")
+	if got != want {
+		t.Fatalf("render mismatch for %s\n--- got ---\n%s\n--- want ---\n%s", name, got, want)
+	}
+	return got
+}
+
+// assertFrameShape checks the invariants every frame must hold at any size.
+func assertFrameShape(t *testing.T, rendered string, width, height int) []string {
+	t.Helper()
+	lines := strings.Split(rendered, "\n")
+	if len(lines) != height {
+		t.Fatalf("frame has %d lines, want %d:\n%s", len(lines), height, rendered)
+	}
+	for index, line := range lines {
+		if got := tui.DisplayWidth(line); got > width {
+			t.Fatalf("line %d is %d cells wide (limit %d): %q", index, got, width, line)
+		}
+	}
+	return lines
+}
+
+func TestRenderGoldenSideBySide(t *testing.T) {
+	options := renderFixture()
+	rendered := goldenRender(t, "side_by_side_100x24.txt", options)
+	lines := assertFrameShape(t, rendered, 100, 24)
+	// The two panes share the row: both titles on the same border line.
+	both := -1
+	for index, line := range lines {
+		if strings.Contains(line, notesPaneTitle) && strings.Contains(line, minePaneTitle) {
+			both = index
+			break
+		}
+	}
+	if both < 0 {
+		t.Fatalf("side-by-side golden does not put both pane titles on one line:\n%s", rendered)
+	}
+	for _, want := range []string{
+		"lin 0.15.0  ·  board",
+		"brain: remote · deepseek/deepseek-flash · balance: 12.50 USD",
+		"Занят до 14:30 — Работаю. Можешь писать",
+		"Окно для тебя · непрочитано: 1",
+		"Окно для меня",
+		"● 11:20  Dima",
+		"Не забудь про тесты.",
+		"○ 10:05  Dima",
+		"Сделай board.",
+		"Сейчас: M19 board: минимальный интерфейс",
+		"Маршрут: remote · deepseek/deepseek-flash",
+		"Контекст: working · 34% · 12k/32k",
+		"Журнал работы:",
+		"11:20  Пишу internal/board",
+		"10:50  Прочитал M7-TUI и M18-WORKER",
+		"state: board-state.json  ·  r обновить  ·  n/enter заметка  ·  q выход",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("side-by-side golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "\x1b") {
+		t.Fatalf("plain golden contains an escape byte")
+	}
+}
+
+func TestRenderGoldenStacked(t *testing.T) {
+	options := renderFixture()
+	options.Width = 60
+	rendered := goldenRender(t, "stacked_60x24.txt", options)
+	lines := assertFrameShape(t, rendered, 60, 24)
+	noteRow, mineRow := -1, -1
+	for index, line := range lines {
+		if strings.Contains(line, notesPaneTitle) {
+			if noteRow >= 0 {
+				t.Fatalf("note pane title appears twice:\n%s", rendered)
+			}
+			noteRow = index
+		}
+		if strings.Contains(line, minePaneTitle) {
+			if mineRow >= 0 {
+				t.Fatalf("mine pane title appears twice:\n%s", rendered)
+			}
+			mineRow = index
+		}
+	}
+	if noteRow < 0 || mineRow < 0 || noteRow >= mineRow {
+		t.Fatalf("narrow layout rows: notes=%d mine=%d; want notes above mine:\n%s", noteRow, mineRow, rendered)
+	}
+	for _, want := range []string{
+		" brain: remote · deepseek/deepseek-flash\n  balance: 12.50 USD\n",
+		"Занят до 14:30 — Работаю. Можешь писать",
+		"● 11:20  Dima",
+		"Сейчас: M19 board: минимальный интерфейс",
+		"Журнал работы:",
+		" r обновить  ·  n заметка  ·  q выход",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("stacked golden missing %q:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestRenderGoldenLocalFree(t *testing.T) {
+	rendered := goldenRender(t, "local_free_80x18.txt", localFixture())
+	assertFrameShape(t, rendered, 80, 18)
+	for _, want := range []string{
+		"brain: local · qwen2.5-7b",
+		"Свободен",
+		"Маршрут: local · qwen2.5-7b",
+		"Журнал работы: пока пусто",
+		"● 10:05  Dima",
+		"Окно для тебя · непрочитано: 1",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("local golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "balance") {
+		t.Fatalf("local golden mentions a balance:\n%s", rendered)
+	}
+}
+
+func TestRenderGoldenMissingState(t *testing.T) {
+	options := renderFixture()
+	options.State = nil
+	options.StateExists = false
+	options.Height = 20
+	rendered := goldenRender(t, "missing_100x20.txt", options)
+	assertFrameShape(t, rendered, 100, 20)
+	for _, want := range []string{
+		"brain: unknown",
+		"Свободен",
+		"пока пусто",
+		"Сейчас: —",
+		"Маршрут: unknown",
+		"Контекст: —",
+		"Журнал работы: пока пусто",
+		"state: board-state.json (не создан)",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("missing-state golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "balance") {
+		t.Fatalf("unknown brain golden mentions a balance:\n%s", rendered)
+	}
+}
+
+func TestRenderGoldenErrorScreen(t *testing.T) {
+	options := renderFixture()
+	options.State = nil
+	options.StateErr = "state file is not valid JSON: unexpected end of JSON input"
+	options.Width = 80
+	options.Height = 14
+	rendered := goldenRender(t, "error_80x14.txt", options)
+	assertFrameShape(t, rendered, 80, 14)
+	for _, want := range []string{
+		"состояние: ошибка",
+		"state file is not valid JSON: unexpected end of JSON input",
+		"r повторить  ·  q выход",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("error golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "Окно для тебя") || strings.Contains(rendered, "Окно для меня") {
+		t.Fatalf("error screen painted panes:\n%s", rendered)
+	}
+}
+
+func TestRenderGoldenComposer(t *testing.T) {
+	options := renderFixture()
+	options.Composer = true
+	options.ComposerValue = "Проверь сборку"
+	options.ComposerCursor = len([]rune(options.ComposerValue))
+	rendered := goldenRender(t, "composer_100x24.txt", options)
+	assertFrameShape(t, rendered, 100, 24)
+	for _, want := range []string{
+		"заметка > Проверь сборку▌",
+		"enter сохранить  ·  esc отмена",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("composer golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "r обновить") {
+		t.Fatalf("composer golden still shows the normal hint line:\n%s", rendered)
+	}
+}
+
+func TestRenderNarrowStacksBothPanes(t *testing.T) {
+	// 79 columns is the last stacked width; 80 is the first side-by-side one.
+	narrow := renderFixture()
+	narrow.Width = 79
+	narrow.Height = 20
+	narrow.State = &State{SchemaVersion: 1, Brain: Brain{Mode: ModeLocal}, Availability: Availability{State: AvailabilityFree}}
+	narrowLines := assertFrameShape(t, Render(narrow), 79, 20)
+	narrowTogether := false
+	for _, line := range narrowLines {
+		if strings.Contains(line, notesPaneTitle) && strings.Contains(line, minePaneTitle) {
+			narrowTogether = true
+		}
+	}
+	if narrowTogether {
+		t.Fatal("width 79 rendered both pane titles on one line")
+	}
+	wide := narrow
+	wide.Width = 80
+	wideLines := assertFrameShape(t, Render(wide), 80, 20)
+	wideTogether := false
+	for _, line := range wideLines {
+		if strings.Contains(line, notesPaneTitle) && strings.Contains(line, minePaneTitle) {
+			wideTogether = true
+		}
+	}
+	if !wideTogether {
+		t.Fatal("width 80 did not render both pane titles on one line")
+	}
+}
+
+func TestRenderLocalBrainNeverShowsBalance(t *testing.T) {
+	state := &State{
+		SchemaVersion: 1,
+		Brain:         Brain{Mode: ModeLocal, Provider: "local", Model: "qwen2.5-7b", Balance: &Balance{Remaining: 99, Currency: "USD"}},
+		Availability:  Availability{State: AvailabilityFree},
+	}
+	options := renderFixture()
+	options.State = state
+	options.Width = 80
+	options.Height = 18
+	rendered := Render(options)
+	for _, want := range []string{"brain: local · qwen2.5-7b", "Маршрут: local · qwen2.5-7b", "Свободен"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("local render missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "balance") || strings.Contains(rendered, "99") {
+		t.Fatalf("local render leaked a balance:\n%s", rendered)
+	}
+}
+
+func TestRenderRemoteBalanceUnknownAndZero(t *testing.T) {
+	options := renderFixture()
+	options.Width = 100
+	options.State = &State{SchemaVersion: 1, Brain: Brain{Mode: ModeRemote, Provider: "deepseek", Model: "deepseek-flash"}, Availability: Availability{State: AvailabilityFree}}
+	rendered := Render(options)
+	if !strings.Contains(rendered, "brain: remote · deepseek/deepseek-flash · balance: unknown") {
+		t.Fatalf("remote without balance did not show unknown:\n%s", rendered)
+	}
+	options.State = &State{SchemaVersion: 1, Brain: Brain{Mode: ModeRemote, Provider: "deepseek", Model: "deepseek-flash", Balance: &Balance{Remaining: 0, Currency: "USD"}}, Availability: Availability{State: AvailabilityFree}}
+	rendered = Render(options)
+	if !strings.Contains(rendered, "brain: remote · deepseek/deepseek-flash · balance: 0.00 USD") {
+		t.Fatalf("remote zero balance did not show 0.00 USD:\n%s", rendered)
+	}
+}
+
+func TestRenderAvailabilityStates(t *testing.T) {
+	options := renderFixture()
+	options.Width = 100
+	options.Height = 18
+
+	expired := *options.State
+	expired.Availability = Availability{State: AvailabilityBusy, Until: "2026-12-15T07:00:00Z", Note: "already done"}
+	options.State = &expired
+	rendered := Render(options)
+	if !strings.Contains(rendered, "\n Свободен\n") || strings.Contains(rendered, "Занят") {
+		t.Fatalf("expired busy did not render free:\n%s", rendered)
+	}
+
+	indefinite := *options.State
+	indefinite.Availability = Availability{State: AvailabilityBusy, Note: "Работаю. Можешь писать"}
+	options.State = &indefinite
+	rendered = Render(options)
+	if !strings.Contains(rendered, "\n Занят — Работаю. Можешь писать\n") {
+		t.Fatalf("busy without until did not render:\n%s", rendered)
+	}
+}
+
+func TestRenderNotesNewestFirstAndUnreadMarkers(t *testing.T) {
+	options := renderFixture()
+	options.Width = 100
+	options.State = &State{
+		SchemaVersion: 1,
+		Notes: []Note{
+			{ID: "n-1", From: "Dima", Text: "старое прочитанное", CreatedAt: "2026-12-15T10:05:00Z", Read: true},
+			{ID: "n-2", From: "Dima", Text: "новое непрочитанное", CreatedAt: "2026-12-15T11:20:00Z", Read: false},
+			{ID: "n-3", From: "Dima", Text: "самое новое прочитанное", CreatedAt: "2026-12-15T11:21:00Z", Read: true},
+		},
+	}
+	rendered := Render(options)
+	newest := strings.Index(rendered, "самое новое прочитанное")
+	newer := strings.Index(rendered, "новое непрочитанное")
+	oldest := strings.Index(rendered, "старое прочитанное")
+	if newest < 0 || newer < 0 || oldest < 0 || !(newest < newer && newer < oldest) {
+		t.Fatalf("notes not newest-first (newest=%d newer=%d oldest=%d):\n%s", newest, newer, oldest, rendered)
+	}
+	if strings.Count(rendered, "●") != 1 || strings.Count(rendered, "○") != 2 {
+		t.Fatalf("unread/read markers = ●x%d ○x%d:\n%s", strings.Count(rendered, "●"), strings.Count(rendered, "○"), rendered)
+	}
+	if !strings.Contains(rendered, "Окно для тебя · непрочитано: 1") {
+		t.Fatalf("unread count not in the pane title:\n%s", rendered)
+	}
+
+	// All read: unread marker and count disappear.
+	for index := range options.State.Notes {
+		options.State.Notes[index].Read = true
+	}
+	rendered = Render(options)
+	if strings.Contains(rendered, "●") || strings.Contains(rendered, "непрочитано") {
+		t.Fatalf("all-read render still shows unread markers:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "Окно для тебя ─") {
+		t.Fatalf("all-read title missing:\n%s", rendered)
+	}
+}
+
+func TestRenderSanitizesUntrustedStateText(t *testing.T) {
+	options := renderFixture()
+	options.Width = 100
+	options.State = &State{
+		SchemaVersion: 1,
+		Brain:         Brain{Mode: ModeRemote, Provider: "deep\x1b[31mseek", Model: "m\x1b]52;c;c2VjcmV0\x07odel", Balance: &Balance{Remaining: 3, Currency: "USD"}},
+		Availability:  Availability{State: AvailabilityBusy, Note: "start\x1b]52;c;ZGF0YQ==\x07end"},
+		Notes:         []Note{{ID: "n-1", From: "Di\x1b[31mma", Text: "\x1b[31mred\x1b[0m text\u202eevil", CreatedAt: "2026-12-15T10:05:00Z"}},
+		Task:          "task\x1b[2J clear",
+		Worklog:       []WorklogEntry{{At: "2026-12-15T11:20:00Z", Text: "log\x1b]8;;https://evil.example\x1b\\click\x1b]8;;\x1b\\"}},
+		Context:       Context{Phase: "wo\x1b[31mrking"},
+	}
+	rendered := Render(options)
+	if strings.ContainsRune(rendered, 0x1b) {
+		t.Fatalf("render contains an ESC byte:\n%q", rendered)
+	}
+	for _, payload := range []string{"ZGF0YQ", "c2VjcmV0", "evil.example", "\u202e", "https://"} {
+		if strings.Contains(rendered, payload) {
+			t.Fatalf("render leaked escaped payload %q:\n%q", payload, rendered)
+		}
+	}
+	for _, want := range []string{"red text", "startend", "deepseek", "model", "task clear", "logclick", "working"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("sanitized render lost %q:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestRenderTruncatesNotesAndWorklog(t *testing.T) {
+	options := renderFixture()
+	options.Width = 100
+	options.Height = 14
+	options.State = &State{
+		SchemaVersion: 1,
+		Brain:         Brain{Mode: ModeRemote, Provider: "deepseek", Model: "deepseek-flash"},
+		Availability:  Availability{State: AvailabilityFree},
+		Notes: []Note{
+			{ID: "n-1", From: "Dima", Text: "note one", CreatedAt: "2026-12-15T10:01:00Z"},
+			{ID: "n-2", From: "Dima", Text: "note two", CreatedAt: "2026-12-15T10:02:00Z"},
+			{ID: "n-3", From: "Dima", Text: "note three", CreatedAt: "2026-12-15T10:03:00Z"},
+			{ID: "n-4", From: "Dima", Text: "note four", CreatedAt: "2026-12-15T10:04:00Z"},
+			{ID: "n-5", From: "Dima", Text: "note five", CreatedAt: "2026-12-15T10:05:00Z"},
+			{ID: "n-6", From: "Dima", Text: "note six", CreatedAt: "2026-12-15T10:06:00Z"},
+		},
+		Task: "short task",
+		Worklog: []WorklogEntry{
+			{At: "2026-12-15T10:01:00Z", Text: "first worklog entry"},
+			{At: "2026-12-15T10:02:00Z", Text: "second worklog entry"},
+			{At: "2026-12-15T10:03:00Z", Text: "third worklog entry"},
+			{At: "2026-12-15T10:04:00Z", Text: "fourth worklog entry"},
+			{At: "2026-12-15T10:05:00Z", Text: "fifth worklog entry"},
+			{At: "2026-12-15T10:06:00Z", Text: "sixth worklog entry"},
+		},
+	}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 100, 14)
+	// Notes: 7 content rows fit three 2-line notes plus a marker for the rest.
+	for _, want := range []string{"note six", "note five", "note four", "… ещё: 3"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("note truncation missing %q:\n%s", want, rendered)
+		}
+	}
+	for _, hidden := range []string{"note three", "note two", "note one"} {
+		if strings.Contains(rendered, hidden) {
+			t.Fatalf("truncated note %q is still painted:\n%s", hidden, rendered)
+		}
+	}
+	// Mine pane: 7 content rows; task/route/context/worklog header + two entries
+	// fit, the rest is cut with a "…" line.
+	if !strings.Contains(rendered, "│ …") {
+		t.Fatalf("mine pane truncation marker missing:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "first worklog entry") {
+		t.Fatalf("oldest worklog entry should be cut:\n%s", rendered)
+	}
+}
+
+func TestRenderFitBlocksCutsAnOversizeFirstNote(t *testing.T) {
+	options := renderFixture()
+	options.Width = 100
+	options.Height = 14
+	options.State = &State{
+		SchemaVersion: 1,
+		Availability:  Availability{State: AvailabilityFree},
+		Notes:         []Note{{ID: "n-1", From: "Dima", Text: strings.Repeat("long note line ", 20), CreatedAt: "2026-12-15T10:01:00Z"}},
+	}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 100, 14)
+	if !strings.Contains(rendered, "│ …") {
+		t.Fatalf("oversize first note was not cut with a marker:\n%s", rendered)
+	}
+}
+
+func TestRenderComposerWindowAndCursor(t *testing.T) {
+	width := 40
+	// The cursor stays visible and the line never exceeds the width.
+	value := strings.Repeat("очень длинная заметка ", 8)
+	line := composerLine(value, len([]rune(value)), width, boardStyles{})
+	if got := tui.DisplayWidth(line); got > width {
+		t.Fatalf("composer line width = %d, limit %d: %q", got, width, line)
+	}
+	if !strings.Contains(line, composerCursorGlyph) {
+		t.Fatalf("composer line has no cursor: %q", line)
+	}
+	if !strings.HasPrefix(line, composerPrompt) {
+		t.Fatalf("composer line lost the prompt: %q", line)
+	}
+	if !strings.HasSuffix(line, composerCursorGlyph) {
+		t.Fatalf("composer cursor not at the end: %q", line)
+	}
+	// Cursor in the middle splits the text around the block cursor.
+	middle := composerLine("abc", 1, width, boardStyles{})
+	if middle != "заметка > a▌bc" {
+		t.Fatalf("middle cursor = %q", middle)
+	}
+	empty := composerLine("", 0, width, boardStyles{})
+	if empty != "заметка > ▌" {
+		t.Fatalf("empty composer = %q", empty)
+	}
+}
+
+func TestRenderNotice(t *testing.T) {
+	options := renderFixture()
+	options.Notice = "заметка добавлена: n-3"
+	rendered := Render(options)
+	if !strings.Contains(rendered, "заметка добавлена: n-3") {
+		t.Fatalf("notice missing:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "q выход") || strings.Contains(rendered, "r обновить") {
+		t.Fatalf("notice did not replace the hint line:\n%s", rendered)
+	}
+
+	options.Notice = "не сохранено: disk full"
+	options.NoticeErr = true
+	rendered = Render(options)
+	if !strings.Contains(rendered, "не сохранено: disk full") {
+		t.Fatalf("error notice missing:\n%s", rendered)
+	}
+
+	// Error notices are sanitized too.
+	options.Notice = "bad\x1b[31m notice\x1b[0m"
+	rendered = Render(options)
+	if strings.ContainsRune(rendered, 0x1b) || !strings.Contains(rendered, "bad notice") {
+		t.Fatalf("notice not sanitized: %q", rendered)
+	}
+}
+
+func TestRenderFrameShapeAcrossSizes(t *testing.T) {
+	widths := []int{40, 56, 79, 80, 100, 140}
+	heights := []int{14, 20, 24, 40}
+	for _, width := range widths {
+		for _, height := range heights {
+			for _, composer := range []bool{false, true} {
+				options := renderFixture()
+				options.Width = width
+				options.Height = height
+				options.Composer = composer
+				options.ComposerValue = "заметка"
+				options.ComposerCursor = len([]rune(options.ComposerValue))
+				rendered := Render(options)
+				lines := assertFrameShape(t, rendered, width, height)
+				if !strings.Contains(rendered, notesPaneTitle) || !strings.Contains(rendered, minePaneTitle) {
+					t.Fatalf("width=%d height=%d composer=%t lost a pane title:\n%s", width, height, composer, rendered)
+				}
+				if composer && !strings.Contains(rendered, "заметка > заметка") {
+					t.Fatalf("width=%d height=%d composer line missing:\n%s", width, height, rendered)
+				}
+				// The footer is the last line and must never be cut mid-hint at
+				// any of these widths.
+				last := lines[len(lines)-1]
+				if composer {
+					if !strings.Contains(last, "enter сохранить  ·  esc отмена") {
+						t.Fatalf("width=%d height=%d footer = %q", width, height, last)
+					}
+				} else if !strings.Contains(last, "q выход") {
+					t.Fatalf("width=%d height=%d footer = %q", width, height, last)
+				}
+			}
+		}
+	}
+}
+
+// TestRenderNoColorFlagIsHonored checks the explicit plain mode used by the
+// golden tests: no escape bytes reach the frame.
+func TestRenderNoColorFlagIsHonored(t *testing.T) {
+	options := renderFixture()
+	options.NoColor = true
+	if rendered := Render(options); strings.ContainsRune(rendered, 0x1b) {
+		t.Fatalf("NoColor render contains ESC")
+	}
+}

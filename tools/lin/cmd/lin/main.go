@@ -24,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15/M17 distributed line, M18 home/worker boundary)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15/M17 distributed line, M18 home/worker boundary, M19 line board)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -34,6 +34,7 @@ usage:
   lin journal stitch <archive-dir> --out <file>
   lin chat [options] [task words...]
   lin tui [options]
+  lin board [status|note|task|busy|free|worklog|context|brain] [options]
   lin compact --session-id <id> [options]
   lin local <list|check|fetch|start|stop|status|test> [options]
   lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
@@ -133,6 +134,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runChat(args[1:], stdin, stdout, stderr)
 	case "tui":
 		return runTUI(args[1:], stdin, stdout, stderr)
+	case "board":
+		return runBoard(args[1:], stdin, stdout, stderr)
 	case "compact":
 		return runCompact(args[1:], stdout, stderr)
 	case "local":

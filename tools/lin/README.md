@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -6,8 +6,9 @@ M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
 the local window, the M12 local-runtime preflight/compatibility checks, the M13
 migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-migration`),
-M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), and the M18 home/worker
-process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`; tool version `0.14.0`):
+M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), the M18 home/worker
+process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`), and the M19 line board on
+branch `lin/m19-board` (from `lin/m18-worker`; tool version `0.15.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -139,6 +140,18 @@ process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`; tool version
   harness (built-in mock ops, allowlisted `exec`, or the offline-tested `dsh-headless` adapter)
   and writes `result.json` + `manifest.json`. Design, threat model, evidence and limits:
   [docs/M18-WORKER.md](../../docs/M18-WORKER.md); drill: [`tools/m18/`](../m18/README.md).
+- **M19 — the minimal line board (`lin board`).** One terminal screen with a status header and
+  two panes: "Окно для тебя" (Dima's notes, newest first, unread marker; notes are accepted while
+  the line is busy) and "Окно для меня" (current task, route, context/compaction status, work log).
+  The header shows the brain route (local/remote), provider/model and — for a remote/rented brain
+  only — the recorded balance, plus availability ("Свободен" / "Занят до HH:MM — <note>"). State is
+  one atomically written JSON file (`board-state.json`, schemaVersion 1); `lin board status`,
+  `note add|read`, `task set|clear`, `busy|free`, `worklog add`, `context set`, and `brain set`
+  update it from the home/agent without the TUI, and the TUI adds Dima's note with `n`/Enter
+  (`q` quit, `r` reload, auto-refresh every second). No browser, no Electron/WebView2, no
+  database, no network call, no provider spend, and no live-session/route wiring; the board
+  refuses live homes. Evidence, state schema, golden render and limits:
+  [docs/M19-BOARD.md](../../docs/M19-BOARD.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -177,10 +190,14 @@ go build -o lin     ./cmd/lin     # POSIX
 ```
 
 Dependencies: the Go standard library, `github.com/klauspost/compress/zstd` (journal frames),
-`modernc.org/sqlite` (M5 memory, pure Go / no CGO), and — for the M7 TUI only —
-`charm.land/bubbletea/v2` + `charm.land/lipgloss/v2` (pinned in `go.mod`/`go.sum`). The
+`modernc.org/sqlite` (M5 memory, pure Go / no CGO), and — for the native terminal screens
+(M7 TUI and M19 board) only — `charm.land/bubbletea/v2` + `charm.land/lipgloss/v2` (pinned in
+`go.mod`/`go.sum`). The
 journal, gateway, tools, chat runner, and memory packages do not import the UI dependency
-closure. **The module does not vendor its dependencies**: the SQLite driver's generated Go
+closure. M19's `lin board` reuses the same bubbletea/lipgloss closure (through
+`internal/tui`'s terminal helpers) and keeps its state in a JSON file, so it adds no dependency
+and no database (the board does not link C SQLite or touch the M5 SQLite store). **The module
+does not vendor its dependencies**: the SQLite driver's generated Go
 translation is ~130 MB of sources, which would balloon the repository for no runtime benefit,
 so `go.sum` pins exact hashes instead. A fresh checkout needs one `go mod download` (network)
 and is fully offline afterwards; M5's driver tradeoff (CGO-free portability vs the large
@@ -197,6 +214,7 @@ lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
 lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
 lin tui [options]
+lin board [status|note|task|busy|free|worklog|context|brain] [options]
 lin compact --session-id <id> [options]
 lin local <list|check|fetch|start|stop|status|test> [options]
 lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
@@ -1276,6 +1294,77 @@ decision for a live run. It is one-shot: no continuable subagent, background job
 resumption. Work dirs/outboxes/inboxes are not replicated by M15/M17; only home-reviewed writes
 become line content. See [docs/M18-WORKER.md](../../docs/M18-WORKER.md) §5.
 
+## M19: the minimal line board (`lin board`)
+
+M19 is the one-screen interface Dima sketched, with no Electron, no WebView2, no browser, and no
+database: a native bubbletea TUI that shows a status header and two panes over one atomically
+written JSON state file. Design, state schema, golden text render and limits:
+[docs/M19-BOARD.md](../../docs/M19-BOARD.md). Version: `lin 0.15.0`; no new dependency, no
+v4 session-journal or node event-log change, and no new database.
+
+```powershell
+# open the board (one screen; the TUI re-reads the state file every second)
+lin board --state D:\lin-workshop\home\board-state.json
+
+# the home/agent updates its own pane and the header without the TUI:
+lin board brain set --mode remote --provider deepseek --model deepseek-flash `
+  --balance 12.50 --currency USD --state <state>
+lin board busy --until 14:30 --note "Работаю. Можешь писать" --state <state>
+lin board note add "Не забудь про тесты." --state <state>        # from Dima; waits while busy
+lin board task set "M19 board" --state <state>
+lin board worklog add "Пишу internal/board" --state <state>
+lin board context set --phase working --percent 34 --note "12k/32k" --state <state>
+lin board status --state <state>                                  # human or --json
+lin board note read --all --state <state>                         # acknowledge Dima's notes
+```
+
+What M19 is and is not:
+
+- **One screen, two panes.** `Окно для тебя` lists Dima's notes newest-first with `●` unread /
+  `○` read markers and an unread count in the title; `Окно для меня` shows the current task
+  (`Сейчас:`), route (`Маршрут:`), context/compaction status (`Контекст:`), and work log
+  (`Журнал работы:`). At >= 80 columns the panes sit side by side; below that they stack.
+- **Status header.** `brain:` shows `local`/`remote`/`unknown`, provider/model, and — only for a
+  remote (rented) brain — `balance: <n> <currency>` (or `balance: unknown` when no balance is
+  recorded). Availability is `Свободен` or `Занят до HH:MM — <note>`; a busy state whose deadline
+  has passed renders as `Свободен`. A local brain never shows a balance, even if a hand-edited
+  state carries one.
+- **One JSON file, no DB.** `board-state.json` (schemaVersion 1; `--state` or
+  `$LIN_BOARD_STATE`, else `<home>/board-state.json` where home is `--home`, `$LIN_HOME`, or
+  `<cwd>/.lin-home`). Writes go through a same-directory temp file, fsync and rename, so a reader
+  opens either the old or the new document (the temp file never carries the target name);
+  concurrent writers are last-write-wins. Notes/text are bounded (200
+  notes, 100 worklog entries, 4 KiB note/worklog text) and every rendered string is
+  terminal-sanitized (whole ANSI/OSC/DCS sequences dropped, C0/C1 and bidi stripped).
+- **No live wiring, no paid API.** The brain/balance/availability/context fields are a snapshot
+  written by the home/agent through the CLI; the board never reads a live session, never calls a
+  provider, and has no paid balance API. Dima's notes wait in the state file; there is no wake,
+  push, or schedule.
+- **Local TTY only.** No auth: anyone/anything that can write the state file or type at the TTY
+  can change what the board shows; file mode is 0600 on POSIX. The board refuses any state path
+  that overlaps a live home (`DSH_HOME`, `~/.dsh`, `C:\Linhome\home`, `C:\Linhome`) or a live
+  journal path before reading or writing anything.
+- **Keys and composer.** `q` or `ctrl+c` quits (while not typing); `r` reloads; `n` or `Enter`
+  opens the one-line note composer; `Enter` saves the note as Dima (unread), `Esc` cancels,
+  `ctrl+c` cancels the composer. The board reloads the state file every second, so CLI updates
+  appear live. A malformed state file shows an error screen (with `r повторить`) instead of
+  panes and is never overwritten by the TUI.
+- **Not covered:** no live session/route observation, no provider balance API, no mouse, no
+  scrolling/paging (long lists are cut with `…` / `… ещё: N`; `status --json` or the file has
+  everything), no auth, no multi-writer transactions or locking, no notifications, no images or
+  Markdown, and no database. The living-memory `/memory board` (`session_boards`) is unrelated;
+  `lin board` is its own screen and state file. See
+  [docs/M19-BOARD.md](../../docs/M19-BOARD.md) §5.
+
+Tests (offline; temp dirs only, no provider call, no network): `go test ./internal/board`
+(47 test functions: state roundtrip/validation, availability and brain formatting, six golden
+renders, frame-shape/sanitization/truncation, key/composer/tick model tests, and one real
+bubbletea program test) and `go test ./cmd/lin -run TestBoard` (6 CLI test functions: help,
+read-only missing state, every subcommand, path resolution/env precedence, live-home refusal,
+and data-error exit codes). Golden frames live under `internal/board/testdata/`; regenerate them
+deliberately with `UPDATE_GOLDENS=1 go test ./internal/board -run TestRenderGolden` and review
+the diff.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1313,7 +1402,11 @@ backup/recovery on branch `lin/m17-stage1` — evidence, threat model and limits
 [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). M18 adds the home/worker process boundary
 (`lin dispatch`, `lin worker run`, reviewed inbox) on branch `lin/m18-worker` — evidence, threat
 model and limits in [docs/M18-WORKER.md](../../docs/M18-WORKER.md); its worker is one-shot and
-is not a delegation engine. Still
+is not a delegation engine. M19 adds the minimal line board (`lin board`) on branch
+`lin/m19-board` — a local TTY status header and two panes over an atomically written JSON state
+file, updated by `lin board ...` subcommands or Dima's note composer; it is not wired to a live
+session or route, has no paid balance API, and is not a browser or Electron surface — evidence,
+golden render, schema and limits in [docs/M19-BOARD.md](../../docs/M19-BOARD.md). Still
 open: interactive approvals (and a permission-policy switcher), mouse support,
 images/attachments and Markdown rendering, `/fork` branching, background
 jobs/schedules/subagents (a continuable subagent/job engine, catalog and supervision are still

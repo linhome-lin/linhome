@@ -53,7 +53,12 @@ import (
 // writes worker output into memory/journals/keys, and can copy verified
 // artifacts only into a reviewed inbox; no v4 journal change (see
 // docs/M18-WORKER.md).
-const Version = "0.14.0"
+// 0.15.0 (M19) adds the minimal line board (`lin board`): one terminal screen
+// with a status header (brain route/provider/model/balance, availability) and
+// two panes ("Окно для тебя" notes, "Окно для меня" task/worklog/context/route)
+// over one atomically written JSON state file; no database, no network call, no
+// v4 journal change (see docs/M19-BOARD.md).
+const Version = "0.15.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.
