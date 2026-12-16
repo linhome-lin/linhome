@@ -1,0 +1,35 @@
+# M21 pinned Soup config - profile: qwen25-7b-qlora-streamed-8gb
+# Rendered by lin adapters train from tools/m21/profiles.json; do not edit by hand.
+# Pinned Soup: v0.78.1; mode: streamed; hardware: 8 GB laptop / low-VRAM and large-model fallback
+base: Qwen/Qwen2.5-7B-Instruct
+task: sft
+backend: transformers
+modality: text
+
+data:
+  train: __RUN_DIR__/data/sft.jsonl
+  format: alpaca
+  val_split: __VAL_SPLIT__
+  max_length: 512
+  train_on_responses_only: true
+
+training:
+  epochs: 1
+  lr: 1.0e-04
+  batch_size: 1
+  gradient_accumulation_steps: 8
+  seed: 42
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  quantization: 4bit
+  gradient_checkpointing: full
+  optimizer: paged_adamw_8bit
+  logging_steps: 1
+  save_steps: 100
+  stream_layers: true
+  stream_source: auto
+  stream_buffers: 2
+output: __RUN_DIR__/adapter

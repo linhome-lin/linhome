@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "defaultProfile": "qwen25-7b-qlora-resident-48gb",
+  "profiles": {
+    "qwen25-7b-qlora-resident-48gb": {
+      "description": "Default Stage 3 factory path: resident 4-bit QLoRA on a 48 GB GPU. Explicit 7-module LoRA (q/k/v/o + gate/up/down), real holdout evaluated at the end of each epoch.",
+      "mode": "resident",
+      "hardware": "48 GB GPU (default Stage 3 factory path)",
+      "soupVersion": "0.78.1",
+      "baseModel": "Qwen/Qwen2.5-7B-Instruct",
+      "maxLength": 2048,
+      "epochs": 2,
+      "learningRate": 0.0001,
+      "batchSize": 2,
+      "gradientAccumulationSteps": 4,
+      "seed": 42,
+      "lora": {
+        "r": 16,
+        "alpha": 32,
+        "dropout": 0.05,
+        "targetModules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+      },
+      "quantization": "4bit",
+      "gradientCheckpointing": "full",
+      "optimizer": "paged_adamw_8bit",
+      "loggingSteps": 5,
+      "saveSteps": 200,
+      "streamLayers": false,
+      "streamSource": "",
+      "streamBuffers": 0
+    },
+    "qwen25-7b-qlora-streamed-8gb": {
+      "description": "Low-VRAM / large-model fallback: layer-streamed 4-bit QLoRA on an 8 GB laptop. Adds the host-RAM shard cache and ~15-20% throughput cost; not the default on 48 GB.",
+      "mode": "streamed",
+      "hardware": "8 GB laptop / low-VRAM and large-model fallback",
+      "soupVersion": "0.78.1",
+      "baseModel": "Qwen/Qwen2.5-7B-Instruct",
+      "maxLength": 512,
+      "epochs": 1,
+      "learningRate": 0.0001,
+      "batchSize": 1,
+      "gradientAccumulationSteps": 8,
+      "seed": 42,
+      "lora": {
+        "r": 16,
+        "alpha": 32,
+        "dropout": 0.05,
+        "targetModules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+      },
+      "quantization": "4bit",
+      "gradientCheckpointing": "full",
+      "optimizer": "paged_adamw_8bit",
+      "loggingSteps": 1,
+      "saveSteps": 100,
+      "streamLayers": true,
+      "streamSource": "auto",
+      "streamBuffers": 2
+    },
+    "qwen25-0.5b-qlora-tiny-smoke": {
+      "description": "Pipeline smoke test only: Qwen2.5-0.5B QLoRA on the laptop. Validates the wrapper end to end; a tiny adapter on synthetic episodes is not a Stage 3 candidate.",
+      "mode": "resident",
+      "hardware": "8 GB laptop / smoke validation",
+      "soupVersion": "0.78.1",
+      "baseModel": "Qwen/Qwen2.5-0.5B-Instruct",
+      "maxLength": 256,
+      "epochs": 1,
+      "learningRate": 0.0002,
+      "batchSize": 1,
+      "gradientAccumulationSteps": 1,
+      "seed": 42,
+      "lora": {
+        "r": 8,
+        "alpha": 16,
+        "dropout": 0.05,
+        "targetModules": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+      },
+      "quantization": "4bit",
+      "gradientCheckpointing": "full",
+      "optimizer": "paged_adamw_8bit",
+      "loggingSteps": 1,
+      "saveSteps": 1000,
+      "streamLayers": false,
+      "streamSource": "",
+      "streamBuffers": 0
+    }
+  }
+}

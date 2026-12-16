@@ -1,0 +1,32 @@
+# M21 pinned Soup config - profile: qwen25-0.5b-qlora-tiny-smoke
+# Rendered by lin adapters train from tools/m21/profiles.json; do not edit by hand.
+# Pinned Soup: v0.78.1; mode: resident; hardware: 8 GB laptop / smoke validation
+base: Qwen/Qwen2.5-0.5B-Instruct
+task: sft
+backend: transformers
+modality: text
+
+data:
+  train: __RUN_DIR__/data/sft.jsonl
+  format: alpaca
+  val_split: __VAL_SPLIT__
+  max_length: 256
+  train_on_responses_only: true
+
+training:
+  epochs: 1
+  lr: 2.0e-04
+  batch_size: 1
+  gradient_accumulation_steps: 1
+  seed: 42
+  lora:
+    r: 8
+    alpha: 16
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  quantization: 4bit
+  gradient_checkpointing: full
+  optimizer: paged_adamw_8bit
+  logging_steps: 1
+  save_steps: 1000
+output: __RUN_DIR__/adapter

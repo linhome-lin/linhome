@@ -1,0 +1,32 @@
+# M21 pinned Soup config - profile: qwen25-7b-qlora-resident-48gb
+# Rendered by lin adapters train from tools/m21/profiles.json; do not edit by hand.
+# Pinned Soup: v0.78.1; mode: resident; hardware: 48 GB GPU (default Stage 3 factory path)
+base: Qwen/Qwen2.5-7B-Instruct
+task: sft
+backend: transformers
+modality: text
+
+data:
+  train: __RUN_DIR__/data/sft.jsonl
+  format: alpaca
+  val_split: __VAL_SPLIT__
+  max_length: 2048
+  train_on_responses_only: true
+
+training:
+  epochs: 2
+  lr: 1.0e-04
+  batch_size: 2
+  gradient_accumulation_steps: 4
+  seed: 42
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  quantization: 4bit
+  gradient_checkpointing: full
+  optimizer: paged_adamw_8bit
+  logging_steps: 5
+  save_steps: 200
+output: __RUN_DIR__/adapter

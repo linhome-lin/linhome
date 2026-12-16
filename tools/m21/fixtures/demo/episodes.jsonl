@@ -1,0 +1,10 @@
+{"instruction": "Explain in one sentence why the sky is blue.", "input": "", "output": "Sunlight scatters more strongly at shorter wavelengths, so blue light reaches our eyes from many directions.", "id": "demo-sky"}
+{"instruction": "What is 17 + 25? Show the sum and one short sentence.", "input": "", "output": "17 + 25 = 42; adding the two numbers gives forty-two.", "id": "demo-arith"}
+{"instruction": "Rewrite in the past tense: I walk to the store.", "input": "", "output": "I walked to the store; the verb changes from walk to walked.", "id": "demo-tense"}
+{"instruction": "Name the capital of France and the river that runs through it.", "input": "", "output": "The capital of France is Paris, and the Seine river runs through the city.", "id": "demo-capital"}
+{"instruction": "What does a read-only tool mean?", "input": "", "output": "A read-only tool inspects files or state without changing them, so it is safe for checks and audits.", "id": "demo-readonly"}
+{"instruction": "Give one reason to keep a holdout set separate from training.", "input": "", "output": "A separate holdout set measures generalization on unseen rows instead of rewarding memorization.", "id": "demo-holdout"}
+{"instruction": "Что делает команда git status?", "input": "", "output": "Команда git status показывает состояние рабочей копии и индекса: изменённые, новые и удалённые файлы.", "id": "demo-gitstatus"}
+{"instruction": "Зачем нужен SHA-256 в манифесте файла?", "input": "", "output": "SHA-256 в манифесте позволяет позже проверить, что файл не изменился, сравнив контрольную сумму.", "id": "demo-sha"}
+{"instruction": "Перечисли два признака хорошего коммита.", "input": "", "output": "Хороший коммит решает одну задачу и содержит понятное сообщение о том, что и зачем изменено.", "id": "demo-commit"}
+{"instruction": "What is the difference between a warning and an error in a check?", "input": "", "output": "A warning reports a risk while the check continues, whereas an error fails the check and stops the pipeline.", "id": "demo-warn"}

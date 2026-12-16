@@ -15,7 +15,10 @@ import (
 	"github.com/linhome/lin/internal/worker"
 )
 
-var cliTestMockPath string
+var (
+	cliTestMockPath     string
+	cliTestMockSoupPath string
+)
 
 // TestMain builds the mock worker binary once for the M18 CLI tests. The tests
 // themselves use temp directories and a sentinel DSH_HOME; no live home is
@@ -37,6 +40,15 @@ func TestMain(m *testing.M) {
 	cmd.Env = os.Environ()
 	if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
 		fmt.Fprintf(os.Stderr, "cli tests: build linworkermock: %v\n%s", buildErr, string(output))
+		os.RemoveAll(dir)
+		os.Exit(1)
+	}
+	cliTestMockSoupPath = filepath.Join(dir, "linm21mock-test.exe")
+	cmd = exec.Command("go", "build", "-o", cliTestMockSoupPath, "./cmd/linm21mock")
+	cmd.Dir = root
+	cmd.Env = os.Environ()
+	if output, buildErr := cmd.CombinedOutput(); buildErr != nil {
+		fmt.Fprintf(os.Stderr, "cli tests: build linm21mock: %v\n%s", buildErr, string(output))
 		os.RemoveAll(dir)
 		os.Exit(1)
 	}
@@ -168,7 +180,7 @@ func fakeWorkerArgs(mode string, extra ...string) []string {
 
 func TestWorkerCLIHelpAndVersion(t *testing.T) {
 	code, stdout, _ := runCLI(t, "version")
-	if code != 0 || !strings.Contains(stdout, "lin 0.14.0") {
+	if code != 0 || !strings.Contains(stdout, "lin 0.15.0") {
 		t.Fatalf("version: code=%d stdout=%q", code, stdout)
 	}
 	code, stdout, _ = runCLI(t, "worker", "--help")

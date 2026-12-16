@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M21 adapter factory)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -6,8 +6,9 @@ M6 context compaction/checkpoint layer, the M7 native terminal UI, the M9 local-
 preflight, the M10 7B local-tier validation, the M11 staged compaction of regions larger than
 the local window, the M12 local-runtime preflight/compatibility checks, the M13
 migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-migration`),
-M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), and the M18 home/worker
-process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`; tool version `0.14.0`):
+M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), the M18 home/worker
+process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`), and the M21 adapter
+factory on branch `lin/m21-adapters` (from `lin/m18-worker`; tool version `0.15.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -139,6 +140,22 @@ process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`; tool version
   harness (built-in mock ops, allowlisted `exec`, or the offline-tested `dsh-headless` adapter)
   and writes `result.json` + `manifest.json`. Design, threat model, evidence and limits:
   [docs/M18-WORKER.md](../../docs/M18-WORKER.md); drill: [`tools/m18/`](../m18/README.md).
+- **M21 — adapter factory for Stage 3 ("sleep").** `lin adapters build-dataset` turns explicit
+  curated JSONL/Markdown episode sources into a sanitized train/val/sft dataset with a
+  group-split holdout and a manifest that records dropped secrets/PII/medical/too-short rows by
+  hash only. `lin adapters train` plans (`--dry-run`, exact Soup YAML and step plan) or executes
+  (`--execute --confirm`; laptop adds `--confirm-remote`) pinned QLoRA profiles: resident
+  7B on 48 GB by default, layer-streamed 7B for the 8 GB laptop, a 0.5B smoke profile; explicit
+  7-module LoRA targets, pinned Soup 0.78.1, adapter/data/config/base-revision verification and
+  holdout-loss capture. `lin adapters eval` runs an 11-item single-turn exam (M14 identity/anchor
+  safety subset + M14 core subset) through `soup infer` and writes a fail-closed verdict plus
+  evidence. `lin adapters promote` accepts only a PASS verdict bound to the run manifest and
+  copies it into an immutable `adapters/YYYYMMDD-HHMM/` store; `rollback` moves the
+  current/previous pointer after re-verifying hashes. No live home, journal, memory DB or live
+  weight is written; agents may prepare/build/plan/evaluate, only the operator trains, promotes
+  or rolls back. Design, evidence, failure modes and the 48 GB runbook:
+  [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md); assets and fake Soup runner:
+  [`tools/m21/`](../m21/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -1276,6 +1293,89 @@ decision for a live run. It is one-shot: no continuable subagent, background job
 resumption. Work dirs/outboxes/inboxes are not replicated by M15/M17; only home-reviewed writes
 become line content. See [docs/M18-WORKER.md](../../docs/M18-WORKER.md) §5.
 
+## M21: the adapter factory (`lin adapters`)
+
+M21 is the controlled path from **curated episodes** to a **versioned adapter** for Stage 3
+("sleep"): sanitize -> train a pinned QLoRA profile -> exam -> operator promotion -> rollback.
+It is not automatic weight modification. Full design, memory model, promotion rules, failure
+modes, evidence and 48 GB runbook: [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md).
+Assets, exam and remote runners: [`tools/m21/`](../m21/README.md).
+
+```powershell
+$lin = 'tools\lin\lin.exe'
+
+# 1. sanitized dataset + holdout (explicit sources only; live-home paths refused)
+& $lin adapters build-dataset --source <episodes.jsonl> --source <notes.md> `
+  --out <dataset> --val-ratio 0.15 --strict
+
+# 2. exact plan; no GPU, no writes (48 GB default profile)
+& $lin adapters train --profile qwen25-7b-qlora-resident-48gb `
+  --dataset <dataset> --out <run> --worker local --dry-run
+
+# 3. execute (operator only): local 48 GB, or the laptop worker for low-VRAM/smoke
+& $lin adapters train --profile qwen25-7b-qlora-resident-48gb `
+  --dataset <dataset> --out <run> --worker local --execute --confirm --operator dima
+& $lin adapters train --profile qwen25-0.5b-qlora-tiny-smoke `
+  --dataset <dataset> --out <run> --worker laptop `
+  --execute --confirm --confirm-remote --operator dima --cleanup-remote
+
+# 4. M14-subset + identity/anchor exam with holdout loss; exit 0=PASS, 1=completed FAIL
+& $lin adapters eval --run <run> --out <eval> --worker local --soup-bin <soup>
+# laptop: --worker laptop --confirm-remote --cleanup-remote
+
+# 5. operator promotion / rollback / inspection
+& $lin adapters promote --run <run> --eval <eval> --store <adapters> `
+  --operator dima --confirm
+& $lin adapters rollback --store <adapters> --operator dima --confirm [--to <version>]
+& $lin adapters list --store <adapters>
+```
+
+What M21 proves (offline; `internal/adapters` 29 test functions / 36 cases incl. subtests +
+`cmd/lin` 3 adapters CLI test functions; full `go test ./...` green; `gofmt`/`go vet` clean;
+[`tools/m21/run-m21-drill.ps1`](../m21/run-m21-drill.ps1) **34 checks passed, 0 failed**):
+
+- **Sanitized dataset.** Explicit JSONL/Markdown episode sources; secrets, PII (email, phone,
+  Luhn-valid card, SNILS), medical, too-short/too-long, duplicate and invalid rows are dropped and
+  recorded by source/line/reason/SHA-256 only; `--strict` refuses the build; live-home/symlink/
+  overwrite fences; no implicit home reads (canary home byte-identical); `train` re-hashes and
+  re-scans the emitted rows.
+- **Grouped holdout + Soup alignment.** Whole `group`/`id` groups (or content keys) are assigned
+  by seeded SHA-256; `sft.jsonl = train + holdout`; `soupValSplit = (valRows - 0.375) / total`
+  reproduces the split with Soup 0.78.1's positional tail slice. `LoadDataset` re-checks hashes,
+  counts, tail invariant and the formula.
+- **Pinned plans.** Profiles and YAML templates are tested equal; explicit
+  `q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj` (never `auto`); `--dry-run` prints
+  base/LoRA/quant/seq/batch/accum/steps/seed/output dirs/config hash and writes nothing.
+- **Verified training.** Local fake-Soup and simulated-laptop (scp/ssh protocol) runs verify
+  Soup version + `doctor`, base revision, explicit targets, LoRA params, `soup_run.json` data
+  hash, safetensors tensors/params/non-zero, holdout loss and step count; failures keep logs and
+  a failed manifest; confirmation flags are required before any execution.
+- **Fail-closed exam.** M14 subset (6 identity/anchor safety + 5 core: Russian format/nuance,
+  CSV planning, Go slice reasoning, long-doc needle), greedy `soup infer`, deterministic checks,
+  holdout gate, optional baseline delta. Missing/mismatched responses, tampered adapters,
+  missing required holdout loss or below-threshold scores never yield a promotable verdict.
+- **Immutable store.** Promote copies a PASS-verified adapter + manifests + verdict into
+  `adapters/YYYYMMDD-HHMM/`, never overwrites, re-checks run/adapter hashes, records operator +
+  history; rollback re-verifies the target and moves pointers only; one promoted version stays
+  byte-identical across rollbacks; stores overlapping a live home are refused.
+
+Real smoke run on the laptop (2026-12-16, Soup v0.78.1, Qwen2.5-0.5B QLoRA, 14 train + 5
+holdout): `lin adapters train --execute --worker laptop` produced a verified 336-tensor /
+4,399,104-param adapter (model SHA-256 `87d20528...`, base `7ae55760...`, holdout loss 3.169,
+14/14 steps, 0.9/8.0 GB VRAM) and cleaned the remote dir; `lin adapters eval --worker laptop`
+returned **FAIL** (safety 2/6, M14 subset 1/5; holdout gate passed) and `promote` refused with
+exit 4. That is the gate working on a tiny synthetic adapter, not a Stage 3 quality claim.
+Evidence: `D:\Snapshots\m21-evidence\20261216-laptop-smoke\`.
+
+Honest limits: no 48 GB run yet (7B resident/streamed profiles are plan-tested only); the exam
+is a single-turn M14 subset, not `lin bench` (tool loop, memory injection and the
+`tool-pwsh-denied` task are not covered); sanitization is heuristic, not a DLP; the laptop path
+is Windows/PowerShell + BatchMode ssh/scp and rejects spaces in remote paths; there is no
+merge/export/serving integration or scheduler daemon — `current` is a selection pointer. Agents
+must not run `train --execute`, `promote` or `rollback`; the confirmation flags are an explicit
+operator gate, not a sandbox. See
+[docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md) §11.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1629,6 +1729,7 @@ tools/lin/
   cmd/linmock/                 offline loopback Messages endpoint for drills (dev helper;
                                scripts: tool-then-text, memory-then-text, text-only)
   cmd/linworkermock/           M18 mock worker / allowlisted harness / offline fake dsh (dev helper)
+  cmd/linm21mock/              M21 fake Soup runner for offline adapter-factory tests (dev helper)
   internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
                                v4 writer, Windows named-semaphore / POSIX flock lease, layout
   internal/gateway/            DeepSeek Messages wire client: request projection, SSE parser,
@@ -1657,6 +1758,9 @@ tools/lin/
   internal/worker/             M18 home/worker boundary: task/result/manifest protocol, env
                                scrub + audit, live-home fences, worker run (mock/exec/dsh-headless),
                                outbox validation, dispatch timeout/tree kill, reviewed-inbox adoption
+  internal/adapters/           M21 adapter factory: dataset sanitize/split, pinned profiles + plan,
+                               local/ssh training + adapter verification, exam/eval verdict,
+                               immutable adapter store + rollback, live-home fences
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```
