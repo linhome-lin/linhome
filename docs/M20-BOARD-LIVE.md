@@ -29,6 +29,12 @@ Companion: [`tools/lin/README.md`](../tools/lin/README.md) § M20, code under
 [`tools/lin/cmd/lin/board.go`](../tools/lin/cmd/lin/board.go), the live golden frame
 [`live_120x24.txt`](../tools/lin/internal/board/testdata/live_120x24.txt), and
 [`M19-BOARD.md`](M19-BOARD.md) (state schema, atomic writes, note composer, base rendering).
+**M22 companion:** [`M22-STATE-INDICATOR.md`](M22-STATE-INDICATOR.md) adds the optional
+`"self"` block and the `Лин: …` / `! issue` header line to this same board, and
+`lin board self auto --live` reuses this document's read-only journal view as one of its local
+metric sources. M22 keeps `schemaVersion` 1 and does **not** change the derivation, precedence,
+read-only or fence contract described here; the live golden frame now also carries
+`lin 0.17.0` and the `Лин: состояние не сообщалось` header line (no self data in that fixture).
 
 ---
 
@@ -352,7 +358,10 @@ A live frame at 120x24 (plain text, fixed clock and UTC; pinned by `TestRenderGo
 
 M19 frames (`side_by_side_100x24.txt`, `stacked_60x24.txt`, `local_free_80x18.txt`,
 `missing_100x20.txt`, `error_80x14.txt`, `composer_100x24.txt`) are unchanged except the version
-line; in snapshot-only mode (no `--live`) the screen is byte-for-byte the M19 screen.
+line; in snapshot-only mode (no `--live`) the screen is the M19 screen. (**M22 update:** all
+non-error frames additionally carry the `Лин: состояние не сообщалось` header line when no self
+data exists, and the new `self_120x24.txt` golden shows the indicator; the `· live` identity,
+live block, precedence and read-only contract above are unchanged.)
 
 Live layout rules:
 
@@ -423,7 +432,11 @@ payloads and assert no escape survives.
 - **No new state schema or DB.** Board state remains `schemaVersion 1` JSON, last-write-wins with
   no lock; live observation takes no lock and does not coordinate with state writers beyond
   atomic rename. Notes/state are plaintext (0600 POSIX best effort on Windows). The living-memory
-  `/memory board` (`session_boards`) remains a different feature and is not read.
+  `/memory board` (`session_boards`) remains a different feature and is not read. **M22 update:**
+  the optional additive `"self"` object (`report`/`auto`/`basis`) and the `Лин: …` header line
+  were added without a schema-version bump; `self auto --live` reads the same journal view
+  read-only (it still writes only the state file), and the `Live:`, `Контекст:` and `Маршрут:`
+  precedence in §2.3 is unchanged. See [`M22-STATE-INDICATOR.md`](M22-STATE-INDICATOR.md).
 - **Smaller gaps:** no `--json` for mutating commands; no note/worklog clear; no mouse/paging;
   no notification/wake; no rate/latency/cost telemetry in the board; no `task` derivation (task is
   still a state-owned human/agent statement); no `--follow`/one-shot watch mode; no filtering of

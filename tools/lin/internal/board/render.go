@@ -112,6 +112,7 @@ func Render(options RenderOptions) string {
 		availabilityStyle = styles.availBusy
 	}
 	lines = append(lines, headerLine(availabilityText, width, 2, availabilityStyle)...)
+	lines = append(lines, selfHeaderLines(state, options.Now, width, styles)...)
 	lines = append(lines, styles.rule.Render(strings.Repeat("─", width)))
 
 	composerRows := 0
@@ -210,6 +211,92 @@ func renderFooter(options RenderOptions, styles boardStyles) string {
 		}
 	}
 	return styles.hint.Render(tui.TruncateDisplay(onlyHints, width))
+}
+
+// selfSeverity levels order the optional M22 indicator emphasis: neutral, good,
+// warn, bad. The text itself always carries the signal; color only emphasizes.
+const (
+	selfSeverityNeutral = iota
+	selfSeverityGood
+	selfSeverityWarn
+	selfSeverityBad
+)
+
+// selfHeaderLines paints the M22 "Состояние Лина" header block: the compact
+// effective self line ("Лин: ясность ●●●○ · нагрузка 62% · самочувствие ok ·
+// настроение focused · самоотчёт 2 ч назад (устарел)") followed by a highlighted
+// "! issue" line when an issue is set. With neither a self-report nor an auto
+// suggestion it paints the honest "Лин: состояние не сообщалось" line. It
+// returns one or more lines of at most width cells; every value is
+// terminal-sanitized. No information is color-only, so NO_COLOR renders the
+// same text without escapes.
+func selfHeaderLines(state *State, now time.Time, width int, styles boardStyles) []string {
+	effective := ResolveSelf(state)
+	if effective.Source == "" || effective.Source == SelfSourceNone {
+		return []string{styles.selfNone.Render(tui.TruncateDisplay(" Лин: состояние не сообщалось", width))}
+	}
+	style := styles.selfNeutral
+	switch selfSeverity(effective, now) {
+	case selfSeverityGood:
+		style = styles.selfGood
+	case selfSeverityWarn:
+		style = styles.selfWarn
+	case selfSeverityBad:
+		style = styles.selfBad
+	}
+	lines := make([]string, 0, 5)
+	for _, line := range segmentLines(" Лин: ", selfLineParts(effective, now), width, 3) {
+		lines = append(lines, style.Render(tui.TruncateDisplay(line, width)))
+	}
+	if issue := FormatSelfIssue(effective); issue != "" {
+		issueStyle := styles.selfIssue
+		if effective.Health == SelfHealthError || effective.Clarity == SelfClarityOverloaded {
+			issueStyle = styles.errorHead
+		}
+		lines = append(lines, headerLine(issue, width, 2, issueStyle)...)
+	}
+	return lines
+}
+
+// selfSeverity combines the displayed clarity/health/mood, an issue and
+// staleness into the optional emphasis level. It never hides a value: the same
+// words are rendered in NO_COLOR mode.
+func selfSeverity(effective SelfEffective, now time.Time) int {
+	severity := selfSeverityNeutral
+	bump := func(level int) {
+		if level > severity {
+			severity = level
+		}
+	}
+	switch effective.Clarity {
+	case SelfClarityClear:
+		bump(selfSeverityGood)
+	case SelfClarityFoggy, SelfClarityStrained:
+		bump(selfSeverityWarn)
+	case SelfClarityOverloaded:
+		bump(selfSeverityBad)
+	}
+	switch effective.Health {
+	case SelfHealthOK:
+		bump(selfSeverityGood)
+	case SelfHealthDegraded:
+		bump(selfSeverityWarn)
+	case SelfHealthError:
+		bump(selfSeverityBad)
+	}
+	switch effective.Mood {
+	case SelfMoodCalm, SelfMoodFocused, SelfMoodHopeful, SelfMoodHappy:
+		bump(selfSeverityGood)
+	case SelfMoodTired, SelfMoodTense, SelfMoodSad:
+		bump(selfSeverityWarn)
+	}
+	if strings.TrimSpace(effective.Issue) != "" {
+		bump(selfSeverityWarn)
+	}
+	if SelfIsStale(effective, now) {
+		bump(selfSeverityWarn)
+	}
+	return severity
 }
 
 // renderPanes lays out "Окно для тебя" (left/top) and "Окно для меня"

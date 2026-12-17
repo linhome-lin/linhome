@@ -215,6 +215,16 @@ type Status struct {
 	Notes            []Note         `json:"notes"`
 	Unread           int            `json:"unread"`
 	Worklog          []WorklogEntry `json:"worklog"`
+	// Self is the raw M22 state block (nil when nothing was reported or
+	// derived); SelfEffective is the resolved indicator (report over auto),
+	// SelfText the painted "Лин: ..." line, SelfIssue the highlighted issue
+	// text, SelfSourceLabel the source/age suffix and SelfStale its staleness.
+	Self            *SelfState    `json:"self,omitempty"`
+	SelfEffective   SelfEffective `json:"selfEffective"`
+	SelfText        string        `json:"selfText"`
+	SelfIssue       string        `json:"selfIssue,omitempty"`
+	SelfSourceLabel string        `json:"selfSourceLabel,omitempty"`
+	SelfStale       bool          `json:"selfStale"`
 	// Live is the read-only journal observation in live mode (M20); nil for
 	// the M19 snapshot-only board. Brain/Context remain the raw state fields;
 	// BrainText/RouteText/ContextText are the effective (state-override or
@@ -266,6 +276,12 @@ func BuildStatusWithLive(state *State, statePath string, exists bool, now time.T
 	if schemaVersion == 0 {
 		schemaVersion = SchemaVersion
 	}
+	effectiveSelf := ResolveSelf(state)
+	selfSourceLabel, _, _, selfStale := selfSourceInfo(effectiveSelf, now)
+	if effectiveSelf.Source == SelfSourceNone {
+		selfSourceLabel = ""
+		selfStale = false
+	}
 	return Status{
 		StatePath:        statePath,
 		StateExists:      exists,
@@ -282,6 +298,12 @@ func BuildStatusWithLive(state *State, statePath string, exists bool, now time.T
 		Notes:            notes,
 		Unread:           UnreadCount(notes),
 		Worklog:          worklog,
+		Self:             state.Self,
+		SelfEffective:    effectiveSelf,
+		SelfText:         FormatSelfLine(effectiveSelf, now),
+		SelfIssue:        effectiveSelf.Issue,
+		SelfSourceLabel:  selfSourceLabel,
+		SelfStale:        selfStale,
 		Live:             live,
 	}
 }

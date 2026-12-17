@@ -26,6 +26,15 @@ type boardStyles struct {
 	noticeErr lipgloss.Style
 	prompt    lipgloss.Style
 	cursor    lipgloss.Style
+	// M22 Lin state indicator: severity color for the "Лин:" line and a
+	// highlighted "! issue" line. All information is in the plain text, so
+	// NO_COLOR only drops the emphasis.
+	selfNone    lipgloss.Style
+	selfNeutral lipgloss.Style
+	selfGood    lipgloss.Style
+	selfWarn    lipgloss.Style
+	selfBad     lipgloss.Style
+	selfIssue   lipgloss.Style
 }
 
 // newBoardStyles builds the style set. noColor selects plain rendering.
@@ -57,5 +66,10 @@ func newBoardStyles(noColor bool) boardStyles {
 		noticeErr: red,
 		prompt:    accent.Bold(true),
 		cursor:    cyan.Bold(true),
+		selfNone:  dim,
+		selfGood:  green,
+		selfWarn:  yellow,
+		selfBad:   red.Bold(true),
+		selfIssue: yellow.Bold(true),
 	}
 }

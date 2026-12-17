@@ -19,7 +19,7 @@ import (
 	"github.com/linhome/lin/internal/tui"
 )
 
-const boardUsage = `lin board — the minimal line board (M19 snapshot + M20 read-only live observation; no browser)
+const boardUsage = `lin board — the minimal line board (M19 snapshot + M20 read-only live observation + M22 Lin state indicator; no browser)
 
 usage:
   lin board [--live [--session <id>]] [state flags]   open the TUI
@@ -37,6 +37,13 @@ usage:
   lin board brain set --mode local|remote|unknown [--provider <id>] [--model <id>]
                     [--balance <n> [--currency <code>]]
                                                  set the route/account header snapshot
+  lin board self set --clarity clear|foggy|strained|overloaded [--load <0-100>]
+                     [--health ok|degraded|error] [--mood calm|focused|tired|tense|hopeful|sad|happy]
+                     [--issue <text>] [--note <text>]     Lin's explicit self-report
+  lin board self show [--json]                    show the self-report, auto suggestion and indicator line
+  lin board self auto [--live [--session <id>]] [--metrics <file>]
+                                                  derive a suggestion from local metrics only
+  lin board self clear [--all]                    drop the self-report (--all: also the auto suggestion)
   lin board help | --help
 
 state flags (every command):
@@ -58,6 +65,20 @@ The state file is one JSON document (board-state.json, schemaVersion 1), written
 atomically (temp file + fsync + rename). There is no database, no network call,
 and no provider spend. The board refuses any state path that overlaps a live
 home (DSH_HOME, ~/.dsh, C:\Linhome\home, C:\Linhome).
+
+"Состояние Лина" (M22) is an optional, compatible addition to the same JSON
+document ("self": {"report": ..., "auto": ...}; schemaVersion stays 1, old
+states load with no self data, older readers ignore the field). It is a
+friendly, honest signal — not a medical or mental-health measurement, not a
+diagnosis, and not a way to pressure anyone. "self set" is what Lin says about
+itself; "self auto" derives a suggestion from local metrics only (state context
+percent, unread notes/current task; with --live, the read-only journal view;
+with --metrics <file>, an input JSON). Unknown data stays unknown ("unknown");
+nothing is invented. Per field the explicit self-report wins over the auto
+suggestion; every displayed source carries its age and "(устарел)" when older
+than 2h. The TUI paints a "Лин: ..." header line and a highlighted "! issue"
+line. Auto never reads C:\Linhome or a live home: use --live on a copied/staged
+home (read-only) or pass --metrics <file> (its path is fenced like the state).
 
 --live adds a read-only journal observation: no write, no lease, no network. It
 derives the route/provider/model from request/header rows (fallbacks:
@@ -87,14 +108,16 @@ const boardStatusUsage = `usage: lin board status [--live] [--session <id>] [--s
 
 Read-only. Prints the state path, whether the file exists, the schema version,
 update time, the computed brain and availability text, the current task, the
-context/compaction status, the note count (with unread count and unread ids), and
-the worklog count. With --live it also prints the read-only journal observation:
+context/compaction status, the "Состояние Лина" indicator (self line, source/age,
+issue), the note count (with unread count and unread ids), and the worklog count.
+With --live it also prints the read-only journal observation:
 session id, journal path, title, live route (provider/model + source), live
 context, last activity, status/step/tool summary and compaction phase. --json
 emits the raw state plus the computed text fields (statePath, stateExists,
 brainText, routeText, availabilityText, contextText, unread) and, with --live, the
 full live snapshot (sessionId, title, provider, model, mode, route, routeSource,
-status, turn, step, latestTool, activity, context, compaction).
+status, turn, step, latestTool, activity, context, compaction). The M22 fields
+are self, selfEffective, selfText, selfIssue, selfSourceLabel and selfStale.
 `
 
 const boardNoteUsage = `lin board note — notes from Dima to Lin ("Окно для тебя")
@@ -167,6 +190,72 @@ is not; mode unknown is the absent default. --balance is rejected for local and
 unknown; --currency requires --balance.
 `
 
+const boardSelfUsage = `lin board self — "Состояние Лина": an honest self-report and an auto suggestion
+
+usage:
+  lin board self set --clarity clear|foggy|strained|overloaded [--load <0-100>]
+                     [--health ok|degraded|error] [--mood calm|focused|tired|tense|hopeful|sad|happy]
+                     [--issue <text>] [--note <text>] [state flags]
+  lin board self show [--json] [state flags]
+  lin board self auto [--live [--session <id>]] [--metrics <file>] [state flags]
+  lin board self clear [--all] [state flags]
+
+"Состояние Лина" is a friendly, honest social indicator: a person shows their
+internal state (clarity, load, health, mood, an issue) so the other can see
+"something may be wrong". It is NOT a medical or mental-health measurement, NOT
+a diagnosis, and NOT a tool to pressure or manipulate anyone; a report is a
+self-description, not an obligation. All text is plain and NO_COLOR-safe; color
+only emphasizes severity.
+
+set replaces the explicit self-report (what Lin says about itself). Every run is
+a full replace: omitted fields are cleared and fall back to the auto suggestion.
+--clarity is clear|foggy|strained|overloaded; --load is 0..100; --health is
+ok|degraded|error; --mood is optional; --issue is short free text; --note is a
+one-line human explanation. The report is stamped now with source "self".
+
+show is read-only: it prints the raw report and auto snapshots, the resolved
+indicator line ("Лин: ясность ●●●○ · нагрузка 62% · самочувствие ok · настроение
+focused · самоотчёт 2 ч назад (устарел)"), the highlighted issue, and source/age.
+--json emits statePath, stateExists, schemaVersion, effective, line, issue, source,
+sourceLabel, ageSeconds, stale, report, auto, note.
+
+auto derives a suggested state from local metrics only and stores it as the
+fallback used when a report field is absent. Metrics are: state context percent,
+queue = unread notes, activeTasks = 1 when "Сейчас:" is set; with --live, the
+M20 read-only journal view (context percent, compaction count/active, error
+signals, last error); with --metrics <file>, an input JSON. Unknown data stays
+unknown and is never invented. When no metric is available the auto suggestion
+is cleared and "unknown" is printed. The metrics input JSON (all fields
+optional; unknown fields ignored; malformed/out-of-range values are exit 3):
+
+  {"contextPercent":0-100,"compactions":N,"compactionActive":bool,"errors":N,
+   "queue":N,"activeTasks":N,"reachable":bool,"health":"ok|degraded|error",
+   "lastError":"...","source":"...","at":"RFC3339"}
+
+  contextPercent: context used; compactions: observed successful compactions;
+  compactionActive: a compaction bracket is open; errors: observed error signals;
+  queue/activeTasks: waiting items / active tasks; reachable: backend reachable
+  (never probed by the board; input only); health: explicit health override;
+  lastError: short last-error text; source: label for the metrics origin; at:
+  observation time (defaults to now; an old at is shown as stale).
+
+auto rules (documented in docs/M22-STATE-INDICATOR.md): clarity from context
+pressure/compactions/errors; load = max(context percent, 10 per queued item + 20
+per active task); health from reachability/errors (no probe); issue from
+lastError/errors/compaction/context>=70%/queue>=5. Precedence is per field: the
+explicit self-report wins, auto fills only fields the report leaves out; mood
+and note are report-only. A report/auto older than 2h is marked "(устарел)".
+
+clear drops the explicit self-report (the auto suggestion stays as fallback);
+--all drops both. clear is a no-op (no rewrite) when nothing is set.
+
+Safety: state paths, the --live home/<home>/sessions and the --metrics path are
+fenced before any read; a path overlapping a live home (DSH_HOME, ~/.dsh,
+C:\Linhome\home, C:\Linhome) or a live journal path is refused (exit 4). auto
+never reads C:\Linhome or a live home directly: point --live at a copied/staged
+home (read-only) or pass --metrics <file>. No network call, no provider spend.
+`
+
 // runBoard dispatches the `lin board` command family. With no subcommand (or
 // only state flags) it opens the TUI.
 func runBoard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -193,6 +282,8 @@ func runBoard(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runBoardContext(args[1:], stdout, stderr)
 	case "brain":
 		return runBoardBrain(args[1:], stdout, stderr)
+	case "self":
+		return runBoardSelf(args[1:], stdout, stderr)
 	default:
 		if strings.HasPrefix(args[0], "-") {
 			return runBoardTUI(args, stdin, stdout, stderr)
@@ -285,6 +376,26 @@ func resolveLiveHome(flags *parsedFlags) (string, error) {
 		return "", err
 	}
 	return home, nil
+}
+
+// resolveBoardMetrics resolves an optional --metrics input file to an absolute
+// path and refuses any path overlapping a live home or a live journal before it
+// is read. An empty flag returns "". The fence is the same lexical M19/M20
+// fence the state path and the live home use.
+func resolveBoardMetrics(flags *parsedFlags) (string, error) {
+	raw := strings.TrimSpace(flags.values["metrics"])
+	if raw == "" {
+		return "", nil
+	}
+	absolute, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("resolve metrics file %q: %w", raw, err)
+	}
+	absolute = filepath.Clean(absolute)
+	if err := boardFencePath(absolute, "metrics file"); err != nil {
+		return "", err
+	}
+	return absolute, nil
 }
 
 // boardFencePath refuses any path inside (or containing) a live home or a live
@@ -452,6 +563,9 @@ func runBoardStatus(args []string, stdout, stderr io.Writer) int {
 	printField(stdout, "availability", status.AvailabilityText)
 	printField(stdout, "task", boardOrNone(tui.SanitizeTerminalLine(status.Task)))
 	printField(stdout, "context", boardOrNone(status.ContextText))
+	printField(stdout, "self", tui.SanitizeTerminalLine(status.SelfText))
+	printField(stdout, "self-source", boardOrNone(status.SelfSourceLabel))
+	printField(stdout, "self-issue", boardOrNone(tui.SanitizeTerminalLine(status.SelfIssue)))
 	printField(stdout, "notes", boardNotesSummary(status))
 	printField(stdout, "worklog", boardWorklogSummary(status))
 	if live {
@@ -940,4 +1054,360 @@ func runBoardBrain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "lin board brain: unknown command %q\n\n%s", args[0], boardBrainUsage)
 		return exitUsage
 	}
+}
+
+// runBoardSelf dispatches `lin board self ...`.
+func runBoardSelf(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, boardSelfUsage)
+		return exitUsage
+	}
+	switch args[0] {
+	case "help", "--help", "-h":
+		fmt.Fprint(stdout, boardSelfUsage)
+		return exitOK
+	case "set":
+		return runBoardSelfSet(args[1:], stdout, stderr)
+	case "show":
+		return runBoardSelfShow(args[1:], stdout, stderr)
+	case "auto":
+		return runBoardSelfAuto(args[1:], stdout, stderr)
+	case "clear":
+		return runBoardSelfClear(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "lin board self: unknown command %q\n\n%s", args[0], boardSelfUsage)
+		return exitUsage
+	}
+}
+
+// runBoardSelfSet replaces Lin's explicit self-report. Every run is a full
+// replace: omitted fields are cleared and fall back to the auto suggestion.
+func runBoardSelfSet(args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprint(stdout, boardSelfUsage)
+		return exitOK
+	}
+	spec := boardCommonFlags()
+	for _, name := range []string{"clarity", "load", "health", "mood", "issue", "note"} {
+		spec[name] = flagSpec{kind: flagValue}
+	}
+	flags, err := parseFlags(args, spec)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	if len(flags.positional) != 0 {
+		return boardFail(stderr, usagef("self set takes no positional arguments (got %q); use flags like --clarity and --issue", strings.Join(flags.positional, " ")))
+	}
+	var load *int
+	if raw := strings.TrimSpace(flags.values["load"]); raw != "" {
+		value, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || value < 0 || value > 100 {
+			return boardFail(stderr, usagef("--load must be an integer between 0 and 100 (got %q)", raw))
+		}
+		load = &value
+	}
+	path, state, err := loadBoardForUpdate(flags)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	now := time.Now()
+	report := board.SelfReport{
+		Clarity: flags.values["clarity"],
+		Load:    load,
+		Health:  flags.values["health"],
+		Mood:    flags.values["mood"],
+		Issue:   flags.values["issue"],
+		Note:    flags.values["note"],
+	}
+	if err := state.SetSelfReport(report, now); err != nil {
+		return boardFail(stderr, err)
+	}
+	if err := saveBoardState(path, state); err != nil {
+		return boardFail(stderr, err)
+	}
+	effective := board.ResolveSelf(state)
+	printField(stdout, "self", board.FormatSelfLine(effective, now))
+	printField(stdout, "issue", boardOrNone(tui.SanitizeTerminalLine(effective.Issue)))
+	printField(stdout, "report", board.FormatSelfReport(*state.Self.Report))
+	printField(stdout, "at", state.Self.Report.At)
+	printField(stdout, "source", board.FormatSelfSourceName(effective.Source))
+	printField(stdout, "state", path)
+	return exitOK
+}
+
+// runBoardSelfShow prints the self-report, the auto suggestion and the resolved
+// indicator. It is read-only and never creates the state file.
+func runBoardSelfShow(args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprint(stdout, boardSelfUsage)
+		return exitOK
+	}
+	spec := boardCommonFlags()
+	spec["json"] = flagSpec{kind: flagBool}
+	flags, err := parseFlags(args, spec)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	if len(flags.positional) != 0 {
+		return boardFail(stderr, usagef("self show takes no positional arguments (got %q)", strings.Join(flags.positional, " ")))
+	}
+	path, err := resolveBoardState(flags)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	state, exists, err := board.Load(path)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	now := time.Now()
+	show := board.BuildSelfShow(state, path, exists, now, time.Local)
+	if flags.bools["json"] {
+		return writeJSON(stdout, stderr, show)
+	}
+	fmt.Fprintln(stdout, "lin board self show")
+	printField(stdout, "state", show.StatePath)
+	if show.StateExists {
+		printField(stdout, "exists", "yes")
+	} else {
+		printField(stdout, "exists", "no (defaults shown; a mutating command creates the file)")
+	}
+	printField(stdout, "schema", strconv.Itoa(show.SchemaVersion))
+	printField(stdout, "self", tui.SanitizeTerminalLine(show.Line))
+	printField(stdout, "issue", boardOrNone(tui.SanitizeTerminalLine(show.Issue)))
+	printField(stdout, "source", board.FormatSelfSourceName(show.Source))
+	printField(stdout, "source-label", boardOrNone(show.SourceLabel))
+	printField(stdout, "stale", boardYesNo(show.Stale))
+	if show.Report != nil {
+		printField(stdout, "report", board.FormatSelfReport(*show.Report))
+	} else {
+		printField(stdout, "report", "<none>")
+	}
+	if show.Auto != nil {
+		printField(stdout, "auto", board.FormatSelfAuto(*show.Auto))
+		if show.Auto.Basis != nil {
+			printField(stdout, "auto-basis", board.FormatSelfBasis(*show.Auto.Basis))
+		} else {
+			printField(stdout, "auto-basis", "<none>")
+		}
+	} else {
+		printField(stdout, "auto", "<none>")
+		printField(stdout, "auto-basis", "<none>")
+	}
+	printField(stdout, "note", boardOrNone(tui.SanitizeTerminalLine(show.Note)))
+	return exitOK
+}
+
+// runBoardSelfAuto derives the auto suggestion from local metrics only and
+// stores it as the fallback for report fields that are not set. When no metric
+// is available the auto suggestion is cleared and "unknown" is printed: nothing
+// is invented. The state path, the --live home/<home>/sessions and the
+// --metrics path are all fenced before any read.
+func runBoardSelfAuto(args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprint(stdout, boardSelfUsage)
+		return exitOK
+	}
+	spec := boardCommonFlags()
+	spec["live"] = flagSpec{kind: flagBool}
+	spec["session"] = flagSpec{kind: flagValue}
+	spec["metrics"] = flagSpec{kind: flagValue}
+	flags, err := parseFlags(args, spec)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	if len(flags.positional) != 0 {
+		return boardFail(stderr, usagef("self auto takes no positional arguments (got %q); use --live and/or --metrics", strings.Join(flags.positional, " ")))
+	}
+	live := flags.bools["live"]
+	sessionID := strings.TrimSpace(flags.values["session"])
+	if sessionID != "" && !live {
+		return boardFail(stderr, usagef("--session requires --live"))
+	}
+
+	// Fence every path before any read: state, live home/sessions, metrics file.
+	statePath, err := resolveBoardState(flags)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	var liveHome string
+	if live {
+		liveHome, err = resolveLiveHome(flags)
+		if err != nil {
+			return boardFail(stderr, err)
+		}
+	}
+	metricsPath, err := resolveBoardMetrics(flags)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+
+	now := time.Now()
+	state, exists, err := board.Load(statePath)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	var metricsInput *board.SelfMetrics
+	if metricsPath != "" {
+		parsed, parseErr := board.LoadSelfMetrics(metricsPath)
+		if parseErr != nil {
+			return boardFail(stderr, parseErr)
+		}
+		metricsInput = &parsed
+	}
+	var liveSnapshot *board.LiveSnapshot
+	if live {
+		liveSnapshot, err = board.ReadLive(board.LiveOptions{Home: liveHome, SessionID: sessionID, Now: now})
+		if err != nil {
+			return boardFail(stderr, err)
+		}
+	}
+
+	metrics := board.MergeSelfMetrics(board.SelfMetricsInput{
+		State:       state,
+		StateExists: exists,
+		Live:        liveSnapshot,
+		Input:       metricsInput,
+	})
+	auto := board.DeriveSelfAuto(metrics, now)
+	if board.SelfAutoEmpty(auto) {
+		// No metric is available: say unknown, do not invent, and drop any
+		// previous auto suggestion so a stale suggestion cannot linger.
+		changed := state.ClearSelfAuto(now)
+		if changed {
+			if err := saveBoardState(statePath, state); err != nil {
+				return boardFail(stderr, err)
+			}
+		}
+		if live {
+			printBoardSelfLive(stdout, liveSnapshot, liveHome)
+		}
+		printField(stdout, "auto", "unknown")
+		printField(stdout, "auto-clarity", "unknown")
+		printField(stdout, "auto-load", "unknown")
+		printField(stdout, "auto-health", "unknown")
+		printField(stdout, "auto-issue", "<none>")
+		printField(stdout, "auto-note", "no local metric values available (state, live and --metrics supplied no signal); nothing stored")
+		printBoardSelfEffective(stdout, state, now)
+		printField(stdout, "state", statePath)
+		return exitOK
+	}
+	if err := state.SetSelfAuto(auto, now); err != nil {
+		return boardFail(stderr, err)
+	}
+	if err := saveBoardState(statePath, state); err != nil {
+		return boardFail(stderr, err)
+	}
+	if live {
+		printBoardSelfLive(stdout, liveSnapshot, liveHome)
+	}
+	printField(stdout, "auto-clarity", boardOrUnknown(auto.Clarity))
+	printField(stdout, "auto-load", boardSelfLoad(auto.Load))
+	printField(stdout, "auto-health", boardOrUnknown(auto.Health))
+	printField(stdout, "auto-issue", boardOrNone(tui.SanitizeTerminalLine(auto.Issue)))
+	printField(stdout, "auto-at", auto.At)
+	basisSource := ""
+	if auto.Basis != nil {
+		basisSource = auto.Basis.Source
+	}
+	printField(stdout, "auto-source", boardOrUnknown(basisSource))
+	if auto.Basis != nil {
+		printField(stdout, "auto-basis", board.FormatSelfBasis(*auto.Basis))
+	} else {
+		printField(stdout, "auto-basis", "<none>")
+	}
+	printBoardSelfEffective(stdout, state, now)
+	printField(stdout, "state", statePath)
+	return exitOK
+}
+
+// printBoardSelfEffective prints the effective indicator after precedence
+// (self-report over auto) for the current state.
+func printBoardSelfEffective(stdout io.Writer, state *board.State, now time.Time) {
+	effective := board.ResolveSelf(state)
+	printField(stdout, "self", board.FormatSelfLine(effective, now))
+	printField(stdout, "issue", boardOrNone(tui.SanitizeTerminalLine(effective.Issue)))
+	printField(stdout, "source", board.FormatSelfSourceName(effective.Source))
+}
+
+// printBoardSelfLive prints the optional --live observation used by self auto.
+func printBoardSelfLive(stdout io.Writer, live *board.LiveSnapshot, liveHome string) {
+	printField(stdout, "live-home", liveHome)
+	if live == nil || !live.Found {
+		printField(stdout, "live", "<none>")
+		if live != nil && strings.TrimSpace(live.Error) != "" {
+			printField(stdout, "live-note", tui.SanitizeTerminalLine(live.Error))
+		}
+		return
+	}
+	printField(stdout, "live", tui.SanitizeTerminalLine(live.SessionID))
+}
+
+// runBoardSelfClear drops the explicit self-report (and with --all the auto
+// suggestion too). It is a no-op that does not rewrite the file when nothing is
+// set.
+func runBoardSelfClear(args []string, stdout, stderr io.Writer) int {
+	if wantsHelp(args) {
+		fmt.Fprint(stdout, boardSelfUsage)
+		return exitOK
+	}
+	spec := boardCommonFlags()
+	spec["all"] = flagSpec{kind: flagBool}
+	flags, err := parseFlags(args, spec)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	if len(flags.positional) != 0 {
+		return boardFail(stderr, usagef("self clear takes no positional arguments (got %q)", strings.Join(flags.positional, " ")))
+	}
+	path, state, err := loadBoardForUpdate(flags)
+	if err != nil {
+		return boardFail(stderr, err)
+	}
+	now := time.Now()
+	all := flags.bools["all"]
+	changed := false
+	if all {
+		changed = state.ClearSelf(now)
+	} else {
+		changed = state.ClearSelfReport(now)
+	}
+	if changed {
+		if err := saveBoardState(path, state); err != nil {
+			return boardFail(stderr, err)
+		}
+	}
+	autoState := "none"
+	if state.Self != nil && state.Self.Auto != nil {
+		autoState = "kept"
+	}
+	printField(stdout, "self-report", "<none>")
+	printField(stdout, "self-auto", autoState)
+	printField(stdout, "changed", boardYesNo(changed))
+	printField(stdout, "state", path)
+	return exitOK
+}
+
+// boardSelfLoad renders an optional load percent for the `self auto` human
+// output, or "unknown" when the metric was not available.
+func boardSelfLoad(load *int) string {
+	if load == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*load) + "%"
+}
+
+// boardOrUnknown renders an empty field as "unknown".
+func boardOrUnknown(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "unknown"
+	}
+	return value
+}
+
+// boardYesNo renders a boolean as yes/no for human output.
+func boardYesNo(value bool) string {
+	if value {
+		return "yes"
+	}
+	return "no"
 }

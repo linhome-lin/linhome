@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -55,15 +57,18 @@ func readBoardFile(t *testing.T, path string) *board.State {
 	return state
 }
 
+// boardIntPtr is a tiny helper for optional integer state fields in test seeds.
+func boardIntPtr(value int) *int { return &value }
+
 func TestBoardHelpAndRootUsage(t *testing.T) {
 	clearBoardEnv(t)
 	var helpOut, helpErr, versionOut, versionErr strings.Builder
 	code := runWithInput([]string{"help"}, strings.NewReader(""), &helpOut, &helpErr)
-	if code != exitOK || !strings.Contains(helpOut.String(), "lin board [status|note|task|busy|free|worklog|context|brain]") {
+	if code != exitOK || !strings.Contains(helpOut.String(), "lin board [status|note|task|busy|free|worklog|context|brain|self]") || !strings.Contains(helpOut.String(), "M22 Lin state indicator") {
 		t.Fatalf("root help: code=%d\n%s", code, helpOut.String())
 	}
 	code = runWithInput([]string{"version"}, strings.NewReader(""), &versionOut, &versionErr)
-	if code != exitOK || strings.TrimSpace(versionOut.String()) != "lin 0.16.0" {
+	if code != exitOK || strings.TrimSpace(versionOut.String()) != "lin 0.17.0" {
 		t.Fatalf("version: code=%d stdout=%q", code, versionOut.String())
 	}
 
@@ -75,6 +80,7 @@ func TestBoardHelpAndRootUsage(t *testing.T) {
 		"lin board status", "note add", "task set", "busy", "free", "worklog add",
 		"context set", "brain set", "--state", "--home", "LIN_BOARD_STATE",
 		"context clear", "--live", "--session", "read-only journal observation",
+		"self set", "self show", "self auto", "self clear", "--metrics", "Состояние Лина",
 		"Окно для тебя", "Окно для меня", "TUI keys", "exit codes",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -1209,5 +1215,900 @@ func TestBoardLiveFenceReadOnlyAndTUI(t *testing.T) {
 	code, stdout, stderr = boardCLI(t, "--live", "--help")
 	if code != exitOK || stderr != "" || !strings.Contains(stdout, "--live") || !strings.Contains(stdout, "read-only journal observation") {
 		t.Fatalf("live TUI help: code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+}
+
+func TestBoardSelfCLIAndJSON(t *testing.T) {
+	clearBoardEnv(t)
+	statePath := filepath.Join(t.TempDir(), "board-state.json")
+
+	// Help and usage errors.
+	for _, args := range [][]string{
+		{"self", "--help"},
+		{"self", "set", "--help"},
+		{"self", "show", "--help"},
+		{"self", "auto", "--help"},
+		{"self", "clear", "--help"},
+	} {
+		code, stdout, stderr := boardCLI(t, args...)
+		if code != exitOK || stderr != "" || !strings.Contains(stdout, "Состояние Лина") || !strings.Contains(stdout, "mental-health measurement") || !strings.Contains(stdout, "manipulate") {
+			t.Fatalf("self help %v: code=%d stderr=%q stdout=%q", args, code, stderr, stdout)
+		}
+	}
+	for _, args := range [][]string{
+		{"self"},
+		{"self", "bogus"},
+		{"self", "set"},
+		{"self", "set", "--clarity", "sleepy"},
+		{"self", "set", "--load", "101"},
+		{"self", "set", "--load", "x"},
+		{"self", "set", "--clarity", "clear", "--load", "-1"},
+		{"self", "set", "--health", "sick"},
+		{"self", "set", "--mood", "angry"},
+		{"self", "set", "--issue", strings.Repeat("x", board.MaxSelfIssueBytes+1)},
+		{"self", "set", "--note", strings.Repeat("n", board.MaxSelfNoteBytes+1)},
+		{"self", "set", "--clarity", "clear", "extra"},
+		{"self", "set", "--clarity", "clear", "--live"},
+		{"self", "set", "--clarity", "clear", "--metrics", "m.json"},
+		{"self", "show", "extra"},
+		{"self", "show", "--live"},
+		{"self", "show", "--metrics", "m.json"},
+		{"self", "auto", "extra"},
+		{"self", "auto", "--session", "session-1"},
+		{"self", "auto", "--metrics"},
+		{"self", "clear", "extra"},
+		{"self", "clear", "--live"},
+	} {
+		code, _, stderr := boardCLI(t, append(args, "--state", statePath)...)
+		if code != exitUsage {
+			t.Fatalf("self bad args %v: code=%d (want %d) stderr=%q", args, code, exitUsage, stderr)
+		}
+		if !strings.HasPrefix(stderr, "lin board") {
+			t.Fatalf("self bad args %v: stderr missing prefix: %q", args, stderr)
+		}
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("refused self commands created the state file: %v", err)
+	}
+
+	// self show on a missing state is read-only and honest about "не сообщалось".
+	code, stdout, stderr := boardCLI(t, "self", "show", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show missing: code=%d stderr=%q", code, stderr)
+	}
+	for field, want := range map[string]string{
+		"self":         "Лин: состояние не сообщалось",
+		"schema":       "1",
+		"issue":        "<none>",
+		"source":       "none",
+		"source-label": "<none>",
+		"stale":        "no",
+		"report":       "<none>",
+		"auto":         "<none>",
+		"auto-basis":   "<none>",
+		"note":         "<none>",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("self show missing %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		t.Fatalf("self show created the state file: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show --json missing: code=%d stderr=%q", code, stderr)
+	}
+	var missingShow board.SelfShow
+	if err := json.Unmarshal([]byte(stdout), &missingShow); err != nil {
+		t.Fatalf("decode self show JSON: %v\n%s", err, stdout)
+	}
+	if missingShow.StateExists || missingShow.SchemaVersion != board.SchemaVersion || missingShow.Source != board.SelfSourceNone || missingShow.Line != "Лин: состояние не сообщалось" || missingShow.Stale || missingShow.Report != nil || missingShow.Auto != nil || missingShow.SourceLabel != "" {
+		t.Fatalf("missing self show = %+v", missingShow)
+	}
+	for _, key := range []string{"statePath", "stateExists", "schemaVersion", "effective", "line", "source", "ageSeconds", "stale"} {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
+			t.Fatalf("decode raw self show: %v", err)
+		}
+		if _, present := raw[key]; !present {
+			t.Fatalf("self show JSON missing %q:\n%s", key, stdout)
+		}
+	}
+
+	// self set stores the explicit report; the painted line uses the documented
+	// compact form and the issue is separate.
+	code, stdout, stderr = boardCLI(t,
+		"self", "set",
+		"--clarity", "strained", "--load", "62", "--health", "degraded",
+		"--mood", "tired", "--issue", "lost a fact",
+		"--note", "не могу вспомнить, о чём договорились",
+		"--state", statePath,
+	)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self set: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "self"); got != "Лин: ясность ●●○○ · нагрузка 62% · самочувствие degraded · настроение tired · самоотчёт только что · не могу вспомнить, о чём договорились" {
+		t.Fatalf("self set line = %q", got)
+	}
+	if got := boardField(t, stdout, "issue"); got != "lost a fact" {
+		t.Fatalf("self set issue = %q", got)
+	}
+	if got := boardField(t, stdout, "source"); got != "самоотчёт" {
+		t.Fatalf("self set source = %q", got)
+	}
+	if got := boardField(t, stdout, "report"); got != `clarity=strained load=62% health=degraded mood=tired issue="lost a fact" note="не могу вспомнить, о чём договорились" at=`+boardField(t, stdout, "at") {
+		t.Fatalf("self set report = %q", got)
+	}
+	state := readBoardFile(t, statePath)
+	if state.Self == nil || state.Self.Report == nil || state.Self.Auto != nil {
+		t.Fatalf("saved self = %+v", state.Self)
+	}
+	report := state.Self.Report
+	if report.Clarity != board.SelfClarityStrained || report.Load == nil || *report.Load != 62 || report.Health != board.SelfHealthDegraded || report.Mood != board.SelfMoodTired || report.Issue != "lost a fact" {
+		t.Fatalf("saved report = %+v", report)
+	}
+	if report.Source != board.SelfSourceSelf {
+		t.Fatalf("saved report source = %q", report.Source)
+	}
+	if _, err := time.Parse(time.RFC3339, report.At); err != nil {
+		t.Fatalf("saved report at = %q: %v", report.At, err)
+	}
+
+	// status shows the indicator and its source/issue; --json projects it.
+	code, stdout, stderr = boardCLI(t, "status", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("status after self set: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "self"); got != "Лин: ясность ●●○○ · нагрузка 62% · самочувствие degraded · настроение tired · самоотчёт только что · не могу вспомнить, о чём договорились" {
+		t.Fatalf("status self = %q", got)
+	}
+	if got := boardField(t, stdout, "self-source"); got != "самоотчёт только что" {
+		t.Fatalf("status self-source = %q", got)
+	}
+	if got := boardField(t, stdout, "self-issue"); got != "lost a fact" {
+		t.Fatalf("status self-issue = %q", got)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("status --json after self set: code=%d stderr=%q", code, stderr)
+	}
+	var status board.Status
+	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatalf("decode status JSON: %v\n%s", err, stdout)
+	}
+	if status.Self == nil || status.Self.Report == nil || status.SelfStale || status.SelfIssue != "lost a fact" || !strings.HasPrefix(status.SelfSourceLabel, "самоотчёт") {
+		t.Fatalf("status self fields = self:%+v label:%q issue:%q stale:%t", status.Self, status.SelfSourceLabel, status.SelfIssue, status.SelfStale)
+	}
+	if status.SelfEffective.Source != board.SelfSourceSelf || status.SelfEffective.Clarity != board.SelfClarityStrained || status.SelfEffective.Load == nil || *status.SelfEffective.Load != 62 {
+		t.Fatalf("status SelfEffective = %+v", status.SelfEffective)
+	}
+	if !strings.Contains(status.SelfText, "Лин: ясность ●●○○") || !strings.Contains(status.SelfText, "нагрузка 62%") {
+		t.Fatalf("status SelfText = %q", status.SelfText)
+	}
+	var rawStatus map[string]any
+	if err := json.Unmarshal([]byte(stdout), &rawStatus); err != nil {
+		t.Fatalf("decode raw status: %v", err)
+	}
+	for _, key := range []string{"self", "selfEffective", "selfText", "selfIssue", "selfSourceLabel", "selfStale"} {
+		if _, present := rawStatus[key]; !present {
+			t.Fatalf("status JSON missing %q:\n%s", key, stdout)
+		}
+	}
+
+	// Staleness: a report older than 2h is marked "(устарел)" in the CLI, the
+	// line and the JSON.
+	state, _, err := board.Load(statePath)
+	if err != nil {
+		t.Fatalf("reload state: %v", err)
+	}
+	oldAt := time.Now().UTC().Add(-2*time.Hour - 5*time.Minute).Truncate(time.Second)
+	state.Self.Report.At = oldAt.Format(time.RFC3339)
+	if err := board.Save(statePath, state); err != nil {
+		t.Fatalf("age report: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show stale: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "stale"); got != "yes" {
+		t.Fatalf("stale show stale = %q", got)
+	}
+	if got := boardField(t, stdout, "source-label"); !strings.HasSuffix(got, "(устарел)") || !strings.Contains(got, "самоотчёт") {
+		t.Fatalf("stale show source-label = %q", got)
+	}
+	if got := boardField(t, stdout, "self"); !strings.Contains(got, "самоотчёт 2 ч назад (устарел)") {
+		t.Fatalf("stale show self = %q", got)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("status --json stale: code=%d stderr=%q", code, stderr)
+	}
+	status = board.Status{}
+	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatalf("decode stale status: %v", err)
+	}
+	if !status.SelfStale || !strings.Contains(status.SelfSourceLabel, "(устарел)") {
+		t.Fatalf("stale status = stale:%t label:%q", status.SelfStale, status.SelfSourceLabel)
+	}
+
+	// Full replace: omitted fields are cleared (no load/mood/issue/note left).
+	code, stdout, stderr = boardCLI(t, "self", "set", "--clarity", "clear", "--health", "ok", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self set replace: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "report"); !strings.Contains(got, "clarity=clear") || !strings.Contains(got, "health=ok") || strings.Contains(got, "load=") || strings.Contains(got, "mood=") || strings.Contains(got, "issue=") || strings.Contains(got, "note=") {
+		t.Fatalf("replaced report = %q", got)
+	}
+	state = readBoardFile(t, statePath)
+	if report := state.Self.Report; report.Load != nil || report.Mood != "" || report.Issue != "" || report.Note != "" || report.Clarity != board.SelfClarityClear || report.Health != board.SelfHealthOK {
+		t.Fatalf("saved replaced report = %+v", report)
+	}
+
+	// A newline in --note is single-lined (one-line human explanation).
+	code, _, stderr = boardCLI(t, "self", "set", "--mood", "calm", "--note", "первая\nвторая", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self set multiline note: code=%d stderr=%q", code, stderr)
+	}
+	if state = readBoardFile(t, statePath); state.Self.Report.Note != "первая вторая" {
+		t.Fatalf("saved multiline note = %q", state.Self.Report.Note)
+	}
+
+	// self clear drops the report and is a no-op (no rewrite) the second time.
+	code, stdout, stderr = boardCLI(t, "self", "clear", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self clear: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "changed"); got != "yes" {
+		t.Fatalf("self clear changed = %q", got)
+	}
+	if state = readBoardFile(t, statePath); state.Self != nil {
+		t.Fatalf("self clear kept self = %+v", state.Self)
+	}
+	before, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state before no-op clear: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "clear", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self clear no-op: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "changed"); got != "no" {
+		t.Fatalf("no-op clear changed = %q", got)
+	}
+	after, err := os.ReadFile(statePath)
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("no-op clear rewrote the state (err=%v)", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show after clear: code=%d stderr=%q", code, stderr)
+	}
+	var clearedShow board.SelfShow
+	if err := json.Unmarshal([]byte(stdout), &clearedShow); err != nil {
+		t.Fatalf("decode cleared self show: %v", err)
+	}
+	if clearedShow.Source != board.SelfSourceNone || clearedShow.Report != nil || clearedShow.Auto != nil || clearedShow.Line != "Лин: состояние не сообщалось" {
+		t.Fatalf("cleared self show = %+v", clearedShow)
+	}
+
+	// clear (without --all) keeps the auto suggestion; clear --all drops both.
+	bothPath := filepath.Join(t.TempDir(), "board-state.json")
+	both := board.Default()
+	both.Self = &board.SelfState{
+		Report: &board.SelfReport{Mood: board.SelfMoodCalm, At: "2026-12-15T11:00:00Z", Source: board.SelfSourceSelf},
+		Auto:   &board.SelfAuto{Clarity: board.SelfClarityFoggy, At: "2026-12-15T11:15:00Z", Source: board.SelfSourceAuto},
+	}
+	if err := board.Save(bothPath, both); err != nil {
+		t.Fatalf("seed report+auto: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "clear", "--state", bothPath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self clear report+auto: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "self-auto"); got != "kept" {
+		t.Fatalf("self clear kept auto = %q", got)
+	}
+	if state = readBoardFile(t, bothPath); state.Self == nil || state.Self.Report != nil || state.Self.Auto == nil {
+		t.Fatalf("self clear report+auto = %+v", state.Self)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "clear", "--all", "--state", bothPath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self clear --all: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "self-auto"); got != "none" {
+		t.Fatalf("self clear --all auto = %q", got)
+	}
+	if state = readBoardFile(t, bothPath); state.Self != nil {
+		t.Fatalf("self clear --all kept self = %+v", state.Self)
+	}
+
+	// A malformed state is a data error for every self command and is never
+	// rewritten.
+	brokenPath := filepath.Join(t.TempDir(), "board-state.json")
+	if err := os.WriteFile(brokenPath, []byte(`{"schemaVersion":2}`), 0o600); err != nil {
+		t.Fatalf("write broken state: %v", err)
+	}
+	for _, args := range [][]string{
+		{"self", "show", "--state", brokenPath},
+		{"self", "set", "--clarity", "clear", "--state", brokenPath},
+		{"self", "clear", "--state", brokenPath},
+		{"self", "auto", "--metrics", metricsPathForTest(t), "--state", brokenPath},
+	} {
+		code, _, stderr := boardCLI(t, args...)
+		if code != exitVerification || !strings.Contains(stderr, "unsupported schemaVersion 2") {
+			t.Fatalf("broken state %v: code=%d stderr=%q", args, code, stderr)
+		}
+	}
+	if raw, err := os.ReadFile(brokenPath); err != nil || string(raw) != `{"schemaVersion":2}` {
+		t.Fatalf("broken state was rewritten: %q err=%v", raw, err)
+	}
+}
+
+// metricsPathForTest writes a valid minimal metrics input file and returns its
+// path (used to reach the state-load error path of `self auto`).
+func metricsPathForTest(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "metrics.json")
+	if err := os.WriteFile(path, []byte(`{"contextPercent":10}`), 0o600); err != nil {
+		t.Fatalf("write metrics: %v", err)
+	}
+	return path
+}
+
+func TestBoardSelfAutoMetricsAndLive(t *testing.T) {
+	clearBoardEnv(t)
+	statePath := filepath.Join(t.TempDir(), "board-state.json")
+	for _, args := range [][]string{
+		{"context", "set", "--phase", "working", "--percent", "70", "--note", "22k/32k", "--state", statePath},
+		{"task", "set", "M22 indicator", "--state", statePath},
+		{"note", "add", "Как ты?", "--state", statePath},
+	} {
+		if code, _, stderr := boardCLI(t, args...); code != exitOK {
+			t.Fatalf("seed %v: %q", args, stderr)
+		}
+	}
+
+	// self auto from state metrics only: context 70%, one unread note, one task.
+	code, stdout, stderr := boardCLI(t, "self", "auto", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto state: code=%d stderr=%q", code, stderr)
+	}
+	for field, want := range map[string]string{
+		"auto-clarity": "strained",
+		"auto-load":    "70%",
+		"auto-health":  "unknown",
+		"auto-issue":   "контекст 70%",
+		"auto-source":  "state",
+		"issue":        "контекст 70%",
+		"source":       "авто",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("self auto state %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if got := boardField(t, stdout, "auto-basis"); !strings.Contains(got, "contextPercent=70") || !strings.Contains(got, "queue=1") || !strings.Contains(got, "activeTasks=1") || !strings.Contains(got, "source=state") {
+		t.Fatalf("auto-basis = %q", got)
+	}
+	if got := boardField(t, stdout, "self"); got != "Лин: ясность ●●○○ · нагрузка 70% · самочувствие — · авто только что" {
+		t.Fatalf("self auto state line = %q", got)
+	}
+	state := readBoardFile(t, statePath)
+	if state.Self == nil || state.Self.Auto == nil || state.Self.Report != nil {
+		t.Fatalf("saved auto = %+v", state.Self)
+	}
+	auto := state.Self.Auto
+	if auto.Clarity != board.SelfClarityStrained || auto.Load == nil || *auto.Load != 70 || auto.Health != "" || auto.Issue != "контекст 70%" || auto.Source != board.SelfSourceAuto {
+		t.Fatalf("saved auto = %+v", auto)
+	}
+	if auto.Basis == nil || auto.Basis.Source != "state" || auto.Basis.ContextPercent == nil || *auto.Basis.ContextPercent != 70 || auto.Basis.Queue == nil || *auto.Basis.Queue != 1 || auto.Basis.ActiveTasks == nil || *auto.Basis.ActiveTasks != 1 {
+		t.Fatalf("saved auto basis = %+v", auto.Basis)
+	}
+	if _, err := time.Parse(time.RFC3339, auto.At); err != nil {
+		t.Fatalf("saved auto at = %q: %v", auto.At, err)
+	}
+
+	// self show / status project the auto suggestion as the effective state.
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show auto: code=%d stderr=%q", code, stderr)
+	}
+	var show board.SelfShow
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+		t.Fatalf("decode self show auto: %v", err)
+	}
+	if show.Source != board.SelfSourceAuto || show.Report != nil || show.Auto == nil || show.Effective.Clarity != board.SelfClarityStrained || show.Effective.Load == nil || *show.Effective.Load != 70 || show.Effective.Health != "" || show.Effective.Issue != "контекст 70%" {
+		t.Fatalf("show auto = %+v", show)
+	}
+	if !strings.HasPrefix(show.SourceLabel, "авто ") || show.Stale {
+		t.Fatalf("show auto source label = %q stale=%t", show.SourceLabel, show.Stale)
+	}
+	code, stdout, stderr = boardCLI(t, "status", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("status --json auto: code=%d stderr=%q", code, stderr)
+	}
+	var status board.Status
+	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
+		t.Fatalf("decode status auto: %v", err)
+	}
+	if status.SelfEffective.Source != board.SelfSourceAuto || status.SelfIssue != "контекст 70%" || status.SelfStale || !strings.Contains(status.SelfText, "нагрузка 70%") {
+		t.Fatalf("status auto = effective:%+v issue:%q stale:%t text:%q", status.SelfEffective, status.SelfIssue, status.SelfStale, status.SelfText)
+	}
+
+	// Precedence: a partial report wins the fields it sets; auto fills load and
+	// (when the report leaves it empty) the issue.
+	code, stdout, stderr = boardCLI(t, "self", "set", "--clarity", "clear", "--health", "ok", "--mood", "calm", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self set partial: code=%d stderr=%q", code, stderr)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show partial: code=%d stderr=%q", code, stderr)
+	}
+	show = board.SelfShow{}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+		t.Fatalf("decode partial show: %v", err)
+	}
+	if show.Effective.Clarity != board.SelfClarityClear || show.Effective.Health != board.SelfHealthOK || show.Effective.Mood != board.SelfMoodCalm {
+		t.Fatalf("report fields not preferred: %+v", show.Effective)
+	}
+	if show.Effective.Load == nil || *show.Effective.Load != 70 || show.Effective.Issue != "контекст 70%" {
+		t.Fatalf("auto fallback not used: %+v", show.Effective)
+	}
+	if show.Source != board.SelfSourceMixed || !strings.Contains(show.SourceLabel, "самоотчёт") || !strings.Contains(show.SourceLabel, "авто") {
+		t.Fatalf("mixed source = %q / %q", show.Source, show.SourceLabel)
+	}
+
+	// A complete report hides auto (including its issue).
+	code, _, stderr = boardCLI(t, "self", "set", "--clarity", "clear", "--load", "10", "--health", "ok", "--mood", "calm", "--issue", "all good", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self set complete: code=%d stderr=%q", code, stderr)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show complete: code=%d stderr=%q", code, stderr)
+	}
+	show = board.SelfShow{}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+		t.Fatalf("decode complete show: %v", err)
+	}
+	if show.Source != board.SelfSourceSelf || show.Effective.Load == nil || *show.Effective.Load != 10 || show.Effective.Issue != "all good" || strings.Contains(show.SourceLabel, "авто") {
+		t.Fatalf("complete report show = source:%q effective:%+v label:%q", show.Source, show.Effective, show.SourceLabel)
+	}
+
+	// Clearing the report makes the stored auto suggestion visible again.
+	code, stdout, stderr = boardCLI(t, "self", "clear", "--state", statePath)
+	if code != exitOK || stderr != "" || boardField(t, stdout, "self-auto") != "kept" {
+		t.Fatalf("self clear with auto: code=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show after clear: code=%d stderr=%q", code, stderr)
+	}
+	show = board.SelfShow{}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+		t.Fatalf("decode show after clear: %v", err)
+	}
+	if show.Source != board.SelfSourceAuto || show.Effective.Clarity != board.SelfClarityStrained || show.Effective.Load == nil || *show.Effective.Load != 70 || show.Effective.Issue != "контекст 70%" || show.Report != nil {
+		t.Fatalf("auto after clear = %+v", show)
+	}
+
+	// No metrics at all: say unknown, never invent, and do not create the state.
+	missingState := filepath.Join(t.TempDir(), "board-state.json")
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--state", missingState)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto no metrics: code=%d stderr=%q", code, stderr)
+	}
+	for field, want := range map[string]string{
+		"auto":         "unknown",
+		"auto-clarity": "unknown",
+		"auto-load":    "unknown",
+		"auto-health":  "unknown",
+		"auto-issue":   "<none>",
+		"self":         "Лин: состояние не сообщалось",
+		"source":       "none",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("self auto no metrics %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if !strings.Contains(boardField(t, stdout, "auto-note"), "no local metric values available") {
+		t.Fatalf("self auto no metrics auto-note = %q", boardField(t, stdout, "auto-note"))
+	}
+	if _, err := os.Stat(missingState); !os.IsNotExist(err) {
+		t.Fatalf("self auto with no metrics created the state file: %v", err)
+	}
+
+	// A previously stored auto suggestion is cleared when a refresh finds no
+	// metrics (a stale suggestion must not linger).
+	noMetricsState := filepath.Join(t.TempDir(), "board-state.json")
+	staleAuto := board.Default()
+	staleAuto.Self = &board.SelfState{Auto: &board.SelfAuto{
+		Clarity: board.SelfClarityFoggy,
+		Load:    boardIntPtr(55),
+		At:      time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second).Format(time.RFC3339),
+		Source:  board.SelfSourceAuto,
+	}}
+	if err := board.Save(noMetricsState, staleAuto); err != nil {
+		t.Fatalf("seed stale auto: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--state", noMetricsState)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto clears stale: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "auto"); got != "unknown" {
+		t.Fatalf("clear stale auto field = %q", got)
+	}
+	if state = readBoardFile(t, noMetricsState); state.Self != nil {
+		t.Fatalf("stale auto was not cleared: %+v", state.Self)
+	}
+
+	// --metrics input JSON: full override, stale observation time, custom source.
+	metricsPath := filepath.Join(t.TempDir(), "metrics.json")
+	oldAt := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
+	metricsJSON := fmt.Sprintf(`{"contextPercent":65,"compactions":2,"compactionActive":false,"errors":1,"queue":3,"activeTasks":1,"reachable":true,"health":"degraded","lastError":"tool denied","source":"prepare","at":%q}`, oldAt.Format(time.RFC3339))
+	if err := os.WriteFile(metricsPath, []byte(metricsJSON), 0o600); err != nil {
+		t.Fatalf("write metrics: %v", err)
+	}
+	metricsState := filepath.Join(t.TempDir(), "board-state.json")
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--metrics", metricsPath, "--state", metricsState)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto metrics: code=%d stderr=%q", code, stderr)
+	}
+	for field, want := range map[string]string{
+		"auto-clarity": "strained",
+		"auto-load":    "65%",
+		"auto-health":  "degraded",
+		"auto-issue":   "tool denied",
+		"auto-at":      oldAt.Format(time.RFC3339),
+		"auto-source":  "prepare",
+		"source":       "авто",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("self auto metrics %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if got := boardField(t, stdout, "auto-basis"); !strings.Contains(got, "contextPercent=65") || !strings.Contains(got, "compactions=2") || !strings.Contains(got, "errors=1") || !strings.Contains(got, "queue=3") || !strings.Contains(got, "activeTasks=1") || !strings.Contains(got, "reachable=true") || !strings.Contains(got, "health=degraded") || !strings.Contains(got, `lastError="tool denied"`) || !strings.Contains(got, "source=prepare") {
+		t.Fatalf("metrics auto-basis = %q", got)
+	}
+	if got := boardField(t, stdout, "self"); got != "Лин: ясность ●●○○ · нагрузка 65% · самочувствие degraded · авто 3 ч назад (устарел)" {
+		t.Fatalf("metrics self line = %q", got)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "show", "--json", "--state", metricsState)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self show metrics: code=%d stderr=%q", code, stderr)
+	}
+	show = board.SelfShow{}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+		t.Fatalf("decode metrics show: %v", err)
+	}
+	if show.Source != board.SelfSourceAuto || !show.Stale || !strings.Contains(show.SourceLabel, "3 ч назад (устарел)") || show.Effective.Load == nil || *show.Effective.Load != 65 || show.Effective.Health != board.SelfHealthDegraded || show.Effective.Issue != "tool denied" {
+		t.Fatalf("metrics show = %+v", show)
+	}
+	if show.Auto == nil || show.Auto.At != oldAt.Format(time.RFC3339) || show.Auto.Basis == nil || show.Auto.Basis.Source != "prepare" {
+		t.Fatalf("metrics auto snapshot = %+v", show.Auto)
+	}
+
+	// Invalid metrics: data error (exit 3) and no state written; missing file is
+	// a runtime error (exit 1).
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "malformed", raw: "{"},
+		{name: "context high", raw: `{"contextPercent":101}`},
+		{name: "health bad", raw: `{"health":"sick"}`},
+		{name: "trailing", raw: `{"queue":1} {"queue":2}`},
+	} {
+		badPath := filepath.Join(t.TempDir(), "bad-metrics.json")
+		if err := os.WriteFile(badPath, []byte(bad.raw), 0o600); err != nil {
+			t.Fatalf("write bad metrics: %v", err)
+		}
+		badState := filepath.Join(t.TempDir(), "board-state.json")
+		code, _, stderr := boardCLI(t, "self", "auto", "--metrics", badPath, "--state", badState)
+		if code != exitVerification {
+			t.Fatalf("bad metrics %s: code=%d (want %d) stderr=%q", bad.name, code, exitVerification, stderr)
+		}
+		if _, err := os.Stat(badState); !os.IsNotExist(err) {
+			t.Fatalf("bad metrics %s created the state file: %v", bad.name, err)
+		}
+	}
+	code, _, stderr = boardCLI(t, "self", "auto", "--metrics", filepath.Join(t.TempDir(), "missing.json"), "--state", filepath.Join(t.TempDir(), "board-state.json"))
+	if code != exitRuntime || !strings.Contains(stderr, "read metrics file") {
+		t.Fatalf("missing metrics: code=%d stderr=%q", code, stderr)
+	}
+
+	// --live on a copied/staged home, combined with --metrics: metrics override
+	// the journal fields, the journal is read-only, and the source names both.
+	base := time.Now().UTC().Truncate(time.Second)
+	copied := t.TempDir()
+	journalPath := writeBoardLiveJournal(t, copied, "session-m22-live", base.Add(-15*time.Minute).UnixMilli(), boardLiveEventsAt(base))
+	journalBefore, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal before: %v", err)
+	}
+	liveState := filepath.Join(t.TempDir(), "board-state.json")
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--live", "--home", copied, "--metrics", metricsPath, "--state", liveState)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto live+metrics: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "live"); got != "session-m22-live" {
+		t.Fatalf("live field = %q", got)
+	}
+	if got := boardField(t, stdout, "live-home"); got != copied {
+		t.Fatalf("live-home = %q", got)
+	}
+	if got := boardField(t, stdout, "auto-source"); got != "live+prepare" {
+		t.Fatalf("live+metrics auto-source = %q", got)
+	}
+	if got := boardField(t, stdout, "auto-basis"); !strings.Contains(got, "contextPercent=65") || !strings.Contains(got, "compactions=2") || !strings.Contains(got, "errors=1") || !strings.Contains(got, "source=live+prepare") {
+		t.Fatalf("live+metrics auto-basis = %q", got)
+	}
+	if got := boardField(t, stdout, "auto-issue"); got != "tool denied" {
+		t.Fatalf("live+metrics auto-issue = %q", got)
+	}
+	journalAfter, err := os.ReadFile(journalPath)
+	if err != nil || string(journalAfter) != string(journalBefore) {
+		t.Fatalf("self auto --live modified the journal (err=%v)", err)
+	}
+	state = readBoardFile(t, liveState)
+	if state.Self == nil || state.Self.Auto == nil || state.Self.Auto.Basis == nil || state.Self.Auto.Basis.Source != "live+prepare" {
+		t.Fatalf("live+metrics saved auto = %+v", state.Self)
+	}
+
+	// --live only: state metrics + journal fields, no error signals.
+	copied2 := t.TempDir()
+	journalPath2 := writeBoardLiveJournal(t, copied2, "session-m22-live", base.Add(-15*time.Minute).UnixMilli(), boardLiveEventsAt(base))
+	statePath2 := filepath.Join(copied2, board.StateFileName)
+	for _, args := range [][]string{
+		{"task", "set", "live auto", "--state", statePath2},
+		{"note", "add", "waiting", "--state", statePath2},
+	} {
+		if code, _, stderr := boardCLI(t, args...); code != exitOK {
+			t.Fatalf("seed live state %v: %q", args, stderr)
+		}
+	}
+	journalBefore2, err := os.ReadFile(journalPath2)
+	if err != nil {
+		t.Fatalf("read journal 2 before: %v", err)
+	}
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--live", "--home", copied2, "--state", statePath2)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto live only: code=%d stderr=%q", code, stderr)
+	}
+	for field, want := range map[string]string{
+		"auto-clarity": "foggy",
+		"auto-load":    "43%",
+		"auto-health":  "ok",
+		"auto-issue":   "<none>",
+		"auto-source":  "state+live",
+		"live":         "session-m22-live",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("live only %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if got := boardField(t, stdout, "auto-basis"); !strings.Contains(got, "contextPercent=43") || !strings.Contains(got, "compactions=1") || !strings.Contains(got, "errors=0") || !strings.Contains(got, "queue=1") || !strings.Contains(got, "activeTasks=1") || !strings.Contains(got, "source=state+live") {
+		t.Fatalf("live only auto-basis = %q", got)
+	}
+	journalAfter2, err := os.ReadFile(journalPath2)
+	if err != nil || string(journalAfter2) != string(journalBefore2) {
+		t.Fatalf("live-only auto modified the journal (err=%v)", err)
+	}
+	state = readBoardFile(t, statePath2)
+	if state.Self.Auto == nil || state.Self.Auto.Basis == nil || state.Self.Auto.Basis.Source != "state+live" || state.Task != "live auto" {
+		t.Fatalf("live only saved state = %+v task=%q", state.Self, state.Task)
+	}
+
+	// --live with no journal: live contributes nothing; state metrics still
+	// work and the missing journal is reported, not treated as an error.
+	emptyHome := t.TempDir()
+	emptyStatePath := filepath.Join(emptyHome, board.StateFileName)
+	for _, args := range [][]string{
+		{"task", "set", "no journal", "--state", emptyStatePath},
+		{"note", "add", "waiting", "--state", emptyStatePath},
+	} {
+		if code, _, stderr := boardCLI(t, args...); code != exitOK {
+			t.Fatalf("seed empty home %v: %q", args, stderr)
+		}
+	}
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--live", "--home", emptyHome, "--state", emptyStatePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto live missing journal: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "live"); got != "<none>" {
+		t.Fatalf("missing live field = %q", got)
+	}
+	if got := boardField(t, stdout, "live-note"); !strings.Contains(got, "no session journal found") {
+		t.Fatalf("missing live-note = %q", got)
+	}
+	for field, want := range map[string]string{
+		"auto-clarity": "unknown",
+		"auto-load":    "30%",
+		"auto-health":  "unknown",
+		"auto-source":  "state",
+	} {
+		if got := boardField(t, stdout, field); got != want {
+			t.Fatalf("missing journal %s = %q, want %q\n%s", field, got, want, stdout)
+		}
+	}
+	if state = readBoardFile(t, emptyStatePath); state.Self.Auto == nil || state.Self.Auto.Basis.Source != "state" || state.Self.Auto.Load == nil || *state.Self.Auto.Load != 30 {
+		t.Fatalf("missing journal saved auto = %+v", state.Self)
+	}
+
+	// A pinned missing session is a data error for self auto (like status --live)
+	// and writes nothing.
+	pinnedHome := t.TempDir()
+	pinnedState := filepath.Join(pinnedHome, board.StateFileName)
+	code, _, stderr = boardCLI(t, "self", "auto", "--live", "--session", "session-nope", "--home", pinnedHome, "--state", pinnedState)
+	if code != exitVerification || !strings.Contains(stderr, "not found") {
+		t.Fatalf("self auto pinned missing: code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(pinnedState); !os.IsNotExist(err) {
+		t.Fatalf("self auto pinned missing created the state file: %v", err)
+	}
+
+	// --live with no journal and no state: no metrics, no state file created.
+	emptyHome2 := t.TempDir()
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--live", "--home", emptyHome2, "--state", filepath.Join(emptyHome2, board.StateFileName))
+	if code != exitOK || stderr != "" {
+		t.Fatalf("self auto live empty: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "auto"); got != "unknown" {
+		t.Fatalf("live empty auto = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(emptyHome2, board.StateFileName)); !os.IsNotExist(err) {
+		t.Fatalf("live empty auto created the state file: %v", err)
+	}
+}
+
+func TestBoardSelfFencesAndReadOnly(t *testing.T) {
+	clearBoardEnv(t)
+	sentinel := t.TempDir()
+	t.Setenv("DSH_HOME", sentinel)
+	copied := t.TempDir()
+	base := time.Now().UTC().Truncate(time.Second)
+	journalPath := writeBoardLiveJournal(t, copied, "session-copy", base.Add(-15*time.Minute).UnixMilli(), boardLiveEventsAt(base))
+	statePath := filepath.Join(copied, board.StateFileName)
+	for _, args := range [][]string{
+		{"task", "set", "fence copy", "--state", statePath},
+		{"note", "add", "copy note", "--state", statePath},
+	} {
+		if code, _, stderr := boardCLI(t, args...); code != exitOK {
+			t.Fatalf("seed copied state %v: %q", args, stderr)
+		}
+	}
+	metricsPath := filepath.Join(t.TempDir(), "metrics.json")
+	if err := os.WriteFile(metricsPath, []byte(`{"contextPercent":30}`), 0o600); err != nil {
+		t.Fatalf("write metrics: %v", err)
+	}
+	before := boardTreeSnapshot(t, copied)
+
+	// Every self command fences its inputs before any read: the live sentinel,
+	// the live home and the metrics file are refused (exit 4), with the
+	// sentinel and the copied home byte-untouched.
+	refused := [][]string{
+		{"self", "show", "--state", filepath.Join(sentinel, "board-state.json")},
+		{"self", "set", "--clarity", "clear", "--state", filepath.Join(sentinel, "board-state.json")},
+		{"self", "auto", "--state", filepath.Join(sentinel, "board-state.json")},
+		{"self", "clear", "--state", filepath.Join(sentinel, "board-state.json")},
+		{"self", "auto", "--live", "--home", sentinel, "--state", statePath},
+		{"self", "auto", "--live", "--home", sentinel},
+		{"self", "auto", "--metrics", filepath.Join(sentinel, "metrics.json"), "--state", statePath},
+		{"self", "auto", "--metrics", filepath.Join(sentinel, "metrics.json"), "--live", "--home", copied, "--state", statePath},
+	}
+	for _, args := range refused {
+		code, stdout, stderr := boardCLI(t, args...)
+		if code != exitRefusal {
+			t.Fatalf("self fence %v: code=%d (want %d) stdout=%q stderr=%q", args, code, exitRefusal, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "refusing") || (!strings.Contains(stderr, "live home") && !strings.Contains(stderr, "live journal")) {
+			t.Fatalf("self fence %v: stderr=%q", args, stderr)
+		}
+		if stdout != "" {
+			t.Fatalf("self fence %v: wrote stdout %q", args, stdout)
+		}
+	}
+	entries, err := os.ReadDir(sentinel)
+	if err != nil {
+		t.Fatalf("read sentinel: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("live home sentinel was touched: %v", entries)
+	}
+	if after := boardTreeSnapshot(t, copied); after != before {
+		t.Fatalf("refused self commands modified the copied home:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	// A live journal root / .dsh/sessions path is refused even without DSH_HOME.
+	t.Setenv("DSH_HOME", "")
+	liveJournalRoot := filepath.Join(t.TempDir(), ".dsh", "sessions")
+	for _, args := range [][]string{
+		{"self", "auto", "--metrics", filepath.Join(liveJournalRoot, "metrics.json"), "--state", statePath},
+		{"self", "auto", "--live", "--home", liveJournalRoot, "--state", statePath},
+		{"self", "set", "--clarity", "clear", "--state", filepath.Join(liveJournalRoot, "board-state.json")},
+	} {
+		code, stdout, stderr := boardCLI(t, args...)
+		if code != exitRefusal || !strings.Contains(stderr, "live journal path") {
+			t.Fatalf("live journal fence %v: code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
+
+	// The documented live homes (C:\Linhome, C:\Linhome\home) are refused on
+	// Windows; the probe paths do not exist, so a fence failure would be a
+	// not-found error rather than a read of live data.
+	if runtime.GOOS == "windows" {
+		t.Setenv("DSH_HOME", sentinel)
+		for _, args := range [][]string{
+			{"self", "auto", "--live", "--home", `C:\Linhome`, "--state", statePath},
+			{"self", "auto", "--metrics", `C:\Linhome\home\m22-fence-probe-metrics.json`, "--state", statePath},
+			{"self", "set", "--clarity", "clear", "--state", `C:\Linhome\home\m22-fence-probe-state.json`},
+		} {
+			code, stdout, stderr := boardCLI(t, args...)
+			if code != exitRefusal || !strings.Contains(stderr, "refusing") {
+				t.Fatalf("documented live home fence %v: code=%d stdout=%q stderr=%q", args, code, stdout, stderr)
+			}
+		}
+	}
+
+	// A copied/staged home is allowed: --live reads its journal read-only and
+	// writes only the state file's auto suggestion.
+	t.Setenv("DSH_HOME", sentinel)
+	journalBefore, err := os.ReadFile(journalPath)
+	if err != nil {
+		t.Fatalf("read journal before: %v", err)
+	}
+	code, stdout, stderr := boardCLI(t, "self", "auto", "--live", "--home", copied, "--state", statePath)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("copied home self auto: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "live"); got != "session-copy" {
+		t.Fatalf("copied home live = %q", got)
+	}
+	journalAfter, err := os.ReadFile(journalPath)
+	if err != nil || string(journalAfter) != string(journalBefore) {
+		t.Fatalf("copied home self auto modified the journal (err=%v)", err)
+	}
+	state := readBoardFile(t, statePath)
+	if state.Self == nil || state.Self.Auto == nil || state.Self.Auto.Basis == nil || state.Self.Auto.Basis.Source != "state+live" {
+		t.Fatalf("copied home saved auto = %+v", state.Self)
+	}
+	if state.Task != "fence copy" {
+		t.Fatalf("copied home task = %q", state.Task)
+	}
+
+	// self show (human and JSON) is strictly read-only on the state file.
+	stateBefore, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatalf("read state before show: %v", err)
+	}
+	for _, args := range [][]string{
+		{"self", "show", "--state", statePath},
+		{"self", "show", "--json", "--state", statePath},
+	} {
+		if code, _, stderr := boardCLI(t, args...); code != exitOK || stderr != "" {
+			t.Fatalf("self show read-only %v: code=%d stderr=%q", args, code, stderr)
+		}
+	}
+	stateAfter, err := os.ReadFile(statePath)
+	if err != nil || string(stateAfter) != string(stateBefore) {
+		t.Fatalf("self show modified the state file (err=%v)", err)
+	}
+	journalAfter, err = os.ReadFile(journalPath)
+	if err != nil || string(journalAfter) != string(journalBefore) {
+		t.Fatalf("self show modified the journal (err=%v)", err)
+	}
+
+	// --metrics from an ordinary temp file is allowed and fenced independently.
+	okState := filepath.Join(t.TempDir(), "board-state.json")
+	code, stdout, stderr = boardCLI(t, "self", "auto", "--metrics", metricsPath, "--state", okState)
+	if code != exitOK || stderr != "" {
+		t.Fatalf("metrics-only auto: code=%d stderr=%q", code, stderr)
+	}
+	if got := boardField(t, stdout, "auto-load"); got != "30%" {
+		t.Fatalf("metrics-only auto-load = %q", got)
+	}
+	if state = readBoardFile(t, okState); state.Self.Auto == nil || state.Self.Auto.Basis == nil || state.Self.Auto.Basis.Source != "metrics" {
+		t.Fatalf("metrics-only saved auto = %+v", state.Self)
 	}
 }

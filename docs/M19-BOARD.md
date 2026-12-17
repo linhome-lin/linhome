@@ -21,7 +21,13 @@ Companion: [`tools/lin/README.md`](../tools/lin/README.md) § M19, code under
 [`side_by_side_100x24.txt`](../tools/lin/internal/board/testdata/side_by_side_100x24.txt)).
 M20 adds read-only live observation to this screen and status (`lin board --live`,
 `lin board status --live`); see [`M20-BOARD-LIVE.md`](M20-BOARD-LIVE.md). This document
-remains the snapshot-only board contract (the default without `--live`).
+remains the snapshot-only board contract (the default without `--live`). M22 adds the optional
+`"self"` block and the `Лин: …` / `! issue` header line ("Состояние Лина" — see
+[`M22-STATE-INDICATOR.md`](M22-STATE-INDICATOR.md)); it is additive (`schemaVersion` stays 1),
+the M19 state/notes/availability/task/worklog/context/brain contracts and keys are unchanged,
+and the M19 golden frames now also carry `lin 0.17.0` and the `Лин: состояние не сообщалось`
+line when no self data exists. The M19 snapshot-only screen and CLI (without `self`) behave as
+described here.
 Related: [`docs/M7-TUI.md`](M7-TUI.md) (the sibling native terminal UI whose bubbletea/lipgloss
 closure, terminal sanitization and width/editor helpers the board reuses),
 [`docs/M18-WORKER.md`](M18-WORKER.md) (the home/worker boundary; the board uses no worker and no
@@ -382,7 +388,13 @@ composing: `Backspace`/`Delete`/`Left`/`Right`/`Home`/`End`, `ctrl+a`/`ctrl+e`/`
 - **Smaller gaps:** no `--json` for mutating commands, no note edit/delete or note/worklog
   clear, no `task get`, no relative-date or timezone flag (uses `time.Local`), no versioned
   migration beyond rejecting unknown `schemaVersion`, no config file, no cross-machine
-  replication, and no integration with M15/M17/M18.
+  replication, and no integration with M15/M17/M18. **M22 update:** the optional `self` object
+  (explicit self-report + auto suggestion, `lin board self set|show|auto|clear`) and the
+  `Лин: …` header line + highlighted `! issue` were added on top without a schema-version bump;
+  auto metrics read local state or the M20 journal view (`--live` on a copied/staged home) and
+  never a live home. Everything in this M19 §5 list about auth, locking, plaintext, fencing and
+  no notifications still applies to the M22 indicator; see
+  [`M22-STATE-INDICATOR.md`](M22-STATE-INDICATOR.md) §6–§7.
 
 ---
 

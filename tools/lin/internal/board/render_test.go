@@ -46,7 +46,7 @@ func renderFixtureState() *State {
 // (UTC keeps the expected timestamps independent of the test host's timezone).
 func renderFixture() RenderOptions {
 	return RenderOptions{
-		Version:     "0.16.0",
+		Version:     "0.17.0",
 		StatePath:   filepath.Join("home", "board-state.json"),
 		State:       renderFixtureState(),
 		StateExists: true,
@@ -133,7 +133,7 @@ func TestRenderGoldenSideBySide(t *testing.T) {
 		t.Fatalf("side-by-side golden does not put both pane titles on one line:\n%s", rendered)
 	}
 	for _, want := range []string{
-		"lin 0.16.0  ·  board",
+		"lin 0.17.0  ·  board",
 		"brain: remote · deepseek/deepseek-flash · balance: 12.50 USD",
 		"Занят до 14:30 — Работаю. Можешь писать",
 		"Окно для тебя · непрочитано: 1",
@@ -466,18 +466,19 @@ func TestRenderTruncatesNotesAndWorklog(t *testing.T) {
 	}
 	rendered := Render(options)
 	assertFrameShape(t, rendered, 100, 14)
-	// Notes: 7 content rows fit three 2-line notes plus a marker for the rest.
-	for _, want := range []string{"note six", "note five", "note four", "… ещё: 3"} {
+	// Notes: 6 content rows fit two whole 2-line notes, the header of the third,
+	// and a marker for the rest (the M22 self line takes one header row).
+	for _, want := range []string{"note six", "note five", "● 10:04  Dima", "… ещё: 3"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("note truncation missing %q:\n%s", want, rendered)
 		}
 	}
-	for _, hidden := range []string{"note three", "note two", "note one"} {
+	for _, hidden := range []string{"note four", "note three", "note two", "note one"} {
 		if strings.Contains(rendered, hidden) {
 			t.Fatalf("truncated note %q is still painted:\n%s", hidden, rendered)
 		}
 	}
-	// Mine pane: 7 content rows; task/route/context/worklog header + two entries
+	// Mine pane: 6 content rows; task/route/context/worklog header + one entry
 	// fit, the rest is cut with a "…" line.
 	if !strings.Contains(rendered, "│ …") {
 		t.Fatalf("mine pane truncation marker missing:\n%s", rendered)
@@ -615,7 +616,7 @@ func liveRenderFixture(t *testing.T) RenderOptions {
 		t.Fatalf("ReadLive golden fixture: %v", err)
 	}
 	return RenderOptions{
-		Version:     "0.16.0",
+		Version:     "0.17.0",
 		StatePath:   filepath.Join("home", "board-state.json"),
 		StateExists: true,
 		Now:         liveTestNow(),
@@ -660,7 +661,7 @@ func TestRenderGoldenLive(t *testing.T) {
 		t.Fatalf("live golden does not put both pane titles on one line:\n%s", rendered)
 	}
 	for _, want := range []string{
-		"lin 0.16.0  ·  board  ·  live",
+		"lin 0.17.0  ·  board  ·  live",
 		"brain: remote · deepseek-official/deepseek-flash · balance: unknown",
 		"Занят до 14:30 — Работаю. Можешь писать",
 		"Окно для тебя · непрочитано: 1",
@@ -706,7 +707,7 @@ func TestRenderLiveMissingSession(t *testing.T) {
 	lines := assertFrameShape(t, rendered, 120, 20)
 	_ = lines
 	for _, want := range []string{
-		"lin 0.16.0  ·  board  ·  live",
+		"lin 0.17.0  ·  board  ·  live",
 		"brain: unknown",
 		"Сейчас: —",
 		"Маршрут: unknown",
@@ -862,8 +863,287 @@ func TestRenderLiveFrameShapeAcrossSizes(t *testing.T) {
 				if !strings.Contains(rendered, notesPaneTitle) || !strings.Contains(rendered, minePaneTitle) {
 					t.Fatalf("width=%d height=%d composer=%t lost a pane title:\n%s", width, height, composer, rendered)
 				}
-				if !strings.Contains(rendered, "lin 0.16.0  ·  board  ·  live") {
+				if !strings.Contains(rendered, "lin 0.17.0  ·  board  ·  live") {
 					t.Fatalf("width=%d height=%d lost the live identity:\n%s", width, height, rendered)
+				}
+				last := lines[len(lines)-1]
+				if composer {
+					if !strings.Contains(last, "enter сохранить  ·  esc отмена") {
+						t.Fatalf("width=%d height=%d footer = %q", width, height, last)
+					}
+				} else if !strings.Contains(last, "q выход") {
+					t.Fatalf("width=%d height=%d footer = %q", width, height, last)
+				}
+			}
+		}
+	}
+}
+
+// selfRenderFixture is the deterministic M22 indicator render: the M19 board
+// fixture plus a stale self-report and a fresh auto suggestion. The report sets
+// clarity/health/mood/issue/note; the auto suggestion fills the load (62%) the
+// report leaves out, so the line demonstrates per-field precedence, a mixed
+// source label and staleness.
+func selfRenderFixture() RenderOptions {
+	options := renderFixture()
+	options.Width = 120
+	options.Height = 24
+	options.NoColor = true
+	state := renderFixtureState()
+	state.Self = &SelfState{
+		Report: &SelfReport{
+			Clarity: SelfClarityStrained,
+			Health:  SelfHealthDegraded,
+			Mood:    SelfMoodTired,
+			Issue:   "lost a fact",
+			Note:    "не могу вспомнить, о чём договорились",
+			At:      "2026-12-15T09:00:00Z",
+			Source:  SelfSourceSelf,
+		},
+		Auto: &SelfAuto{
+			Clarity: SelfClarityStrained,
+			Load:    selfIntPtr(62),
+			Health:  SelfHealthOK,
+			Issue:   "контекст 62%",
+			At:      "2026-12-15T11:15:00Z",
+			Source:  SelfSourceAuto,
+			Basis: &SelfMetrics{
+				ContextPercent: selfIntPtr(62),
+				Compactions:    selfIntPtr(1),
+				Errors:         selfIntPtr(0),
+				Queue:          selfIntPtr(2),
+				ActiveTasks:    selfIntPtr(1),
+				Source:         "state",
+				At:             "2026-12-15T11:15:00Z",
+			},
+		},
+	}
+	options.State = state
+	return options
+}
+
+func TestRenderGoldenSelf(t *testing.T) {
+	options := selfRenderFixture()
+	rendered := goldenRender(t, "self_120x24.txt", options)
+	lines := assertFrameShape(t, rendered, 120, 24)
+	for _, want := range []string{
+		"lin 0.17.0  ·  board",
+		"Лин: ясность ●●○○",
+		"нагрузка 62%",
+		"самочувствие degraded",
+		"настроение tired",
+		"самоотчёт 2 ч назад (устарел) + авто 7 мин назад",
+		"! lost a fact",
+		"не могу вспомнить, о чём договорились",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("self golden missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "\x1b") {
+		t.Fatalf("self golden (NO_COLOR) contains an escape byte")
+	}
+	// The indicator sits in the header: after the availability line and before
+	// the rule, and the "! issue" line comes right after the indicator line(s).
+	availabilityIndex, selfIndex, issueIndex, ruleIndex := -1, -1, -1, -1
+	for index, line := range lines {
+		switch {
+		case strings.Contains(line, "Занят до 14:30"):
+			availabilityIndex = index
+		case strings.Contains(line, "Лин: ясность"):
+			selfIndex = index
+		case strings.Contains(line, "! lost a fact"):
+			issueIndex = index
+		case strings.HasPrefix(strings.TrimSpace(line), "─"):
+			if ruleIndex == -1 {
+				ruleIndex = index
+			}
+		}
+	}
+	if !(availabilityIndex >= 0 && selfIndex == availabilityIndex+1 && issueIndex > selfIndex && ruleIndex == issueIndex+1) {
+		t.Fatalf("header order: availability=%d self=%d issue=%d rule=%d\n%s", availabilityIndex, selfIndex, issueIndex, ruleIndex, rendered)
+	}
+}
+
+func TestRenderSelfUnreportedLine(t *testing.T) {
+	options := renderFixture()
+	rendered := Render(options)
+	lines := assertFrameShape(t, rendered, 100, 24)
+	selfIndex, ruleIndex := -1, -1
+	for index, line := range lines {
+		if strings.Contains(line, "Лин: состояние не сообщалось") {
+			selfIndex = index
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "─") && ruleIndex == -1 {
+			ruleIndex = index
+		}
+	}
+	if selfIndex == -1 || ruleIndex != selfIndex+1 {
+		t.Fatalf("unreported self line position = %d (rule %d):\n%s", selfIndex, ruleIndex, rendered)
+	}
+	if strings.Contains(rendered, "! ") && strings.Contains(rendered, "! lost") {
+		t.Fatalf("unreported render painted an issue:\n%s", rendered)
+	}
+
+	// The error screen replaces the panes and has no self line.
+	options.StateErr = "state file is not valid JSON"
+	errorScreen := Render(options)
+	if strings.Contains(errorScreen, "Лин:") {
+		t.Fatalf("error screen painted a self line:\n%s", errorScreen)
+	}
+}
+
+func TestRenderSelfPrecedenceAndIssue(t *testing.T) {
+	options := renderFixture()
+	options.Width = 120
+	options.Height = 24
+	options.State.Self = &SelfState{
+		Report: &SelfReport{
+			Clarity: SelfClarityClear,
+			Health:  SelfHealthOK,
+			Mood:    SelfMoodFocused,
+			At:      "2026-12-15T11:20:00Z",
+			Source:  SelfSourceSelf,
+		},
+		Auto: &SelfAuto{
+			Clarity: SelfClarityFoggy,
+			Load:    selfIntPtr(70),
+			Health:  SelfHealthOK,
+			Issue:   "контекст 70%",
+			At:      "2026-12-15T11:15:00Z",
+			Source:  SelfSourceAuto,
+		},
+	}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 120, 24)
+	// Report wins clarity/health/mood; auto fills the load and the issue it
+	// alone states; the source label names both.
+	for _, want := range []string{
+		"Лин: ясность ●●●●",
+		"нагрузка 70%",
+		"самочувствие ok",
+		"настроение focused",
+		"самоотчёт 2 мин назад + авто 7 мин назад",
+		"! контекст 70%",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("precedence render missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "Лин: ясность ●●●○") {
+		t.Fatalf("auto clarity leaked over the report:\n%s", rendered)
+	}
+
+	// A report issue wins over the auto issue.
+	options.State.Self.Report.Issue = "lost a fact"
+	rendered = Render(options)
+	if !strings.Contains(rendered, "! lost a fact") || strings.Contains(rendered, "контекст 70%") {
+		t.Fatalf("report issue did not override auto issue:\n%s", rendered)
+	}
+}
+
+func TestRenderSelfStaleUnknownAndNoColor(t *testing.T) {
+	options := renderFixture()
+	options.Width = 120
+	options.Height = 22
+	options.State.Self = &SelfState{
+		Auto: &SelfAuto{
+			Clarity: SelfClarityFoggy,
+			Load:    selfIntPtr(55),
+			At:      "2026-12-15T08:00:00Z",
+			Source:  SelfSourceAuto,
+		},
+	}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 120, 22)
+	want := "Лин: ясность ●●●○ · нагрузка 55% · самочувствие — · авто 3 ч назад (устарел)"
+	if !strings.Contains(rendered, want) {
+		t.Fatalf("stale auto line missing %q:\n%s", want, rendered)
+	}
+	if strings.Contains(rendered, "! ") && strings.Contains(rendered, "! контекст") {
+		t.Fatalf("stale auto render invented an issue:\n%s", rendered)
+	}
+
+	// Optional color: the same text, with emphasis escapes. NO_COLOR keeps the
+	// text identical and adds no escape byte.
+	coloredOptions := selfRenderFixture()
+	coloredOptions.NoColor = false
+	colored := Render(coloredOptions)
+	plainOptions := selfRenderFixture()
+	plainOptions.NoColor = true
+	plain := Render(plainOptions)
+	if !strings.Contains(colored, "\x1b[") {
+		t.Fatalf("colored self render has no escape byte:\n%q", colored)
+	}
+	if strings.ContainsRune(plain, 0x1b) {
+		t.Fatalf("NO_COLOR self render kept an escape byte")
+	}
+	for _, want := range []string{
+		"Лин: ясность ●●○○",
+		"! lost a fact",
+		"самоотчёт 2 ч назад (устарел) + авто 7 мин назад",
+		"не могу вспомнить, о чём договорились",
+	} {
+		if !strings.Contains(colored, want) || !strings.Contains(plain, want) {
+			t.Fatalf("colored/plain self render lost %q\ncolored:\n%q\nplain:\n%s", want, colored, plain)
+		}
+	}
+}
+
+func TestRenderSelfSanitizesUntrustedText(t *testing.T) {
+	options := renderFixture()
+	options.Width = 120
+	options.Height = 24
+	poison := "bad\x1b[31m \x1b]52;c;SGVsbG8=\x07 \x1b]8;;https://evil.example\x07link\x1b]8;;\x07 \u202e"
+	options.State.Self = &SelfState{
+		Report: &SelfReport{
+			Clarity: SelfClarityClear,
+			Health:  SelfHealthOK,
+			Issue:   "issue: " + poison,
+			Note:    "note: " + poison,
+			At:      "2026-12-15T11:20:00Z",
+			Source:  SelfSourceSelf,
+		},
+	}
+	rendered := Render(options)
+	assertFrameShape(t, rendered, 120, 24)
+	for _, forbidden := range []string{"\x1b", "\x07", "\u202e", "evil.example"} {
+		if strings.Contains(rendered, forbidden) {
+			t.Fatalf("self render kept %q:\n%q", forbidden, rendered)
+		}
+	}
+	if !strings.Contains(rendered, "! issue: bad") || !strings.Contains(rendered, "note: bad") {
+		t.Fatalf("sanitized self text lost its readable payload:\n%s", rendered)
+	}
+
+	// Long issue/note text is truncated by the frame and never overflows.
+	options.State.Self.Report.Issue = strings.Repeat("очень длинная проблема ", 20)
+	options.State.Self.Report.Note = strings.Repeat("очень длинное пояснение ", 30)
+	rendered = Render(options)
+	assertFrameShape(t, rendered, 120, 24)
+	if !strings.Contains(rendered, "! очень длинная проблема") {
+		t.Fatalf("long issue missing:\n%s", rendered)
+	}
+}
+
+func TestRenderSelfFrameShapeAcrossSizes(t *testing.T) {
+	base := selfRenderFixture()
+	for _, width := range []int{40, 56, 79, 80, 100, 140} {
+		for _, height := range []int{14, 20, 24, 40} {
+			for _, composer := range []bool{false, true} {
+				options := base
+				options.Width = width
+				options.Height = height
+				options.Composer = composer
+				options.ComposerValue = "заметка"
+				options.ComposerCursor = len([]rune(options.ComposerValue))
+				rendered := Render(options)
+				lines := assertFrameShape(t, rendered, width, height)
+				if !strings.Contains(rendered, "Лин: ясность") {
+					t.Fatalf("width=%d height=%d composer=%t lost the self line:\n%s", width, height, composer, rendered)
+				}
+				if !strings.Contains(rendered, notesPaneTitle) || !strings.Contains(rendered, minePaneTitle) {
+					t.Fatalf("width=%d height=%d composer=%t lost a pane title:\n%s", width, height, composer, rendered)
 				}
 				last := lines[len(lines)-1]
 				if composer {

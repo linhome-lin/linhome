@@ -65,7 +65,14 @@ import (
 // the network; the M19 state file stays authoritative for notes, availability,
 // task, worklog and explicit overrides. No v4 journal change (see
 // docs/M20-BOARD-LIVE.md).
-const Version = "0.16.0"
+// 0.17.0 (M22) adds the "Состояние Лина" (Lin state) social indicator to the
+// board: an optional, additive `self` block in board-state.json (schemaVersion
+// stays 1), `lin board self set|show|auto|clear` (explicit self-report over a
+// heuristic auto suggestion derived from local metrics; staleness and source
+// are shown, unknown stays unknown), and a compact "Лин: ..." TUI header line
+// with a highlighted "! issue" line. No network/provider call, no v4 journal
+// change, no database (see docs/M22-STATE-INDICATOR.md).
+const Version = "0.17.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

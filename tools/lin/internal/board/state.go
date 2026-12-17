@@ -81,6 +81,10 @@ const (
 //   - Worklog entries are stored oldest-first and rendered newest-first.
 //   - Context carries a free-form phase label plus an optional percent and note
 //     (context pressure / compaction status reported by the home/agent).
+//   - Self is the optional M22 "Состояние Лина" block: an explicit self-report
+//     plus an auto suggestion derived from local metrics. It is additive (the
+//     schemaVersion stays 1); old states load with no self data, and M19/M20
+//     readers ignore the unknown field. See self.go and docs/M22-STATE-INDICATOR.md.
 type State struct {
 	SchemaVersion int            `json:"schemaVersion"`
 	UpdatedAt     string         `json:"updatedAt,omitempty"`
@@ -90,6 +94,7 @@ type State struct {
 	Task          string         `json:"task,omitempty"`
 	Worklog       []WorklogEntry `json:"worklog"`
 	Context       Context        `json:"context"`
+	Self          *SelfState     `json:"self,omitempty"`
 }
 
 // Brain is the route/account snapshot shown in the status header.
@@ -300,6 +305,7 @@ func (s *State) normalize() {
 		s.Worklog[index].At = canonicalTimestamp(s.Worklog[index].At)
 		s.Worklog[index].Text = strings.TrimSpace(s.Worklog[index].Text)
 	}
+	s.normalizeSelf()
 }
 
 // validate checks the structural invariants of a normalized state.
@@ -355,6 +361,9 @@ func (s *State) validate() error {
 		if entry.At != "" && !validTimestamp(entry.At) {
 			return fmt.Errorf("worklog[%d].at %q is not an RFC3339 timestamp", index, entry.At)
 		}
+	}
+	if err := s.validateSelf(); err != nil {
+		return err
 	}
 	return nil
 }

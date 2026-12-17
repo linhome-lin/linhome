@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M22 Lin state indicator)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -9,7 +9,9 @@ migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-mi
 M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), the M18 home/worker
 process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`), and the M19 line board on
 branch `lin/m19-board` (from `lin/m18-worker`), and the M20 read-only live board on branch
-`lin/m20-board-live` (from `lin/m19-board`; tool version `0.16.0`):
+`lin/m20-board-live` (from `lin/m19-board`; tool version `0.16.0`), and the M22 "Состояние Лина"
+state indicator on branch `lin/m22-indicator` (from `lin/m20-board-live`, including board/M19/M20;
+tool version `0.17.0`):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -169,6 +171,22 @@ branch `lin/m19-board` (from `lin/m18-worker`), and the M20 read-only live board
   allowed. No browser, daemon, plugin, database or paid balance API; read-only observation only,
   no control. Evidence, derivation/precedence contract, live golden and limits:
   [docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md).
+- **M22 — "Состояние Лина" (Lin state social indicator).** The board header gains a compact
+  `Лин: …` line (clarity dots, load %, health, optional mood, source/age, optional note) plus a
+  highlighted `! issue` line: a friendly, honest signal from Lin to Dima ("something may be
+  wrong"), **not** a medical/mental-health measurement and **not** a tool to pressure or
+  manipulate anyone. `lin board self set` is Lin's explicit self-report (clarity, load, health,
+  mood, issue, note; timestamped, source `self`); `lin board self auto` derives a *labelled
+  suggestion* from local metrics only (state context percent, unread notes, current task; the
+  M20 journal view with `--live` on a copied/staged home; or a `--metrics <file>` JSON) and
+  stores its `basis`; `self show [--json]` prints the raw report, auto, basis and resolved line;
+  `self clear [--all]` drops the report (and auto). Precedence is per field (self-report over
+  auto; mood/note report-only); every source carries its age and `(устарел)` past 2h; unknown
+  stays `—`/`unknown` and nothing is invented. The optional `"self"` block is additive in
+  `board-state.json` (`schemaVersion` stays **1**; old states load, older readers ignore it). No
+  network/provider call, no live-home read (state/`--live`/`--metrics` are fenced, exit 4), no
+  wake/control, no database. Evidence, rules, ethics/privacy notes and limits:
+  [docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -234,7 +252,8 @@ lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
 lin tui [options]
 lin board [--live [--session <id>]] [state flags]
-lin board [status|note|task|busy|free|worklog|context|brain] [--live [--session <id>]] [options]
+lin board [status|note|task|busy|free|worklog|context|brain|self] [--live [--session <id>]] [options]
+lin board self <set|show|auto|clear> [options]
 lin compact --session-id <id> [options]
 lin local <list|check|fetch|start|stop|status|test> [options]
 lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
@@ -1477,6 +1496,88 @@ JSON/human, missing/torn/corrupt/pin, precedence + `context clear`, fence/read-o
 fast-fail). Regenerate goldens deliberately with
 `UPDATE_GOLDENS=1 go test ./internal/board -run TestRenderGolden` and review the diff.
 
+## M22: "Состояние Лина" — the Lin state social indicator (`lin board self`)
+
+M22 adds a small social indicator to the same board and state file, per Dima's idea: a person
+shows their internal state (temperature/pressure/mood) so the other can see "something may be
+wrong". It is friendly, honest and explicitly **not** manipulative or medical: see
+[docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md) §0 and §6 before using it.
+Version: `lin 0.17.0`; no new dependency, no v4 journal/node event-log change, no database, no
+state schema bump (`schemaVersion` stays **1**: the `"self"` object is optional/additive; old
+states load and older readers ignore it).
+
+Fields: `clarity` (`clear` ●●●● | `foggy` ●●●○ | `strained` ●●○○ | `overloaded` ●○○○),
+`load` (0..100 %), `health` (`ok` | `degraded` | `error` — model/backend path), optional `mood`
+(`calm` | `focused` | `tired` | `tense` | `hopeful` | `sad` | `happy`), `issue` (short free text
+or empty), optional `note` (one-line human explanation), timestamp + `source` (`self` report or
+`auto` suggestion).
+
+```powershell
+# Lin's explicit self-report (full replace; omitted fields fall back to auto):
+lin board self set --clarity strained --load 62 --health degraded --mood tired `
+  --issue "lost a fact" --note "не могу вспомнить, о чём договорились" --state <state>
+lin board self show --state <state>                 # human; --json adds report/auto/basis
+
+# Suggested state from local metrics only (never from C:\Linhome or a live home):
+lin board self auto --state <state>                 # state context %, unread notes, current task
+lin board self auto --live --home D:\staged\home --state <state>   # M20 journal view, read-only
+lin board self auto --metrics D:\staged\metrics.json --state <state>
+
+lin board self clear --state <state>                # drop the report, keep the auto fallback
+lin board self clear --all --state <state>          # drop both
+```
+
+What it is and is not:
+
+- **Compact header line.** After availability and before the rule the board paints
+  `Лин: ясность ●●○○ · нагрузка 62% · самочувствие degraded · настроение tired · самоотчёт 2 ч
+  назад (устарел) + авто 7 мин назад` (wrapped at the terminal width), then `! lost a fact` in a
+  highlighted warning line (red when health is `error` or clarity `overloaded`). With no report
+  and no auto it says `Лин: состояние не сообщалось`; unknown fields are `—`. All content is in
+  the plain text (dots/words/`!`/ages) and NO_COLOR renders the same text without escapes; color
+  only emphasizes severity. See golden
+  [`self_120x24.txt`](internal/board/testdata/self_120x24.txt).
+- **Self-report over auto, per field.** `self set` stores `report` (source `self`, `at` = now);
+  `self auto` stores `auto` + `basis` (source `auto`, `at` = metrics observation time). Each
+  displayed field is the report value if set, else the auto value, else unknown; mood and note are
+  report-only; issue falls back to auto while the report leaves it empty. The source label names
+  the contributors (`самоотчёт …`, `авто …`, or `… + …`), and every source carries its age.
+  Older than **2 h** (or undated) → `(устарел)` / `(время неизвестно)`. `self show --json`
+  exposes `report`, `auto`, `effective`, `sourceLabel`, `ageSeconds`, `stale`, `schemaVersion`;
+  `status --json` adds `self`, `selfEffective`, `selfText`, `selfIssue`, `selfSourceLabel`,
+  `selfStale`.
+- **Auto metrics are local and honest.** Sources, lowest precedence first: state (`context.
+  percent`, queue = unread Dima notes, activeTasks = 1 when `Сейчас:` is set), M20 live
+  (`--live`, copied home only: context percent if the state does not override it, compaction
+  count/active, error signals = last turn error + compaction error, last error text), and
+  `--metrics <file>` (contextPercent, compactions, compactionActive, errors, queue, activeTasks,
+  reachable, health, lastError, source, at). Rules: clarity `overloaded` at context ≥85 / errors
+  ≥3 / (compaction active and context ≥70); `strained` at context ≥70 / errors ≥1 / active;
+  `foggy` at context ≥50 / compactions ≥1; else `clear` (unknown without any signal). Load =
+  max(context %, 10/queued item + 20/active task); health from `reachable`/`health`/errors
+  (never probed); issue from lastError → errors → compaction → context ≥70% → queue ≥5. Unknown
+  stays unknown; no metrics → `self auto` prints `unknown` and clears a stored auto (never
+  creates a state file). The board never reads `C:\Linhome`/a live home: state path, live
+  home/sessions and the metrics file are fenced (exit 4) before any read.
+- **Status.** `lin board status` gains `self`, `self-source`, `self-issue`; `status --json`
+  gains `self`, `selfEffective`, `selfText`, `selfIssue`, `selfSourceLabel`, `selfStale`.
+- **Not covered:** no clinical/mental-health meaning, no diagnosis; no history/trends; no
+  automatic runner self-report and no auto-refresh inside the TUI (run `self auto`); auto's
+  `errors` is the snapshot's error signals (0..2; pass `--metrics` for a real count), `queue` is
+  unread notes (no real task queue), `health` is not a live probe, `compactions` is historical;
+  no per-field timestamps; a report that omits `issue` lets an auto issue show; plaintext state,
+  no auth/encryption/lock/replication; the fence is lexical (no symlinks/8.3); no wake/control.
+  See [docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md) §7.
+
+Tests (offline; temp dirs, synthetic journals and state/metrics files only, no provider call, no
+network): `go test ./internal/board` (96 functions: M20's 77 + 12 self unit + 6 self render
+including golden `self_120x24.txt` + 1 self model; 90.8% statement coverage) and
+`go test ./cmd/lin -run TestBoard` (13 functions: M20's 10 + 3 self CLI covering set/show/status/
+clear/JSON/staleness/precedence, auto from state/metrics/live, and live-home/metrics fences with
+a byte-untouched sentinel). Existing goldens changed only in `lin 0.17.0` and the
+`Лин: состояние не сообщалось` header line. Regenerate goldens deliberately with
+`UPDATE_GOLDENS=1 go test ./internal/board -run TestRenderGolden` and review the diff.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1524,7 +1625,13 @@ read-only live observation to that board (`lin board --live`, `lin board status 
 session journal, polled ~1 s with an async mtime cache; state notes/availability/task/worklog and
 explicit overrides still win where they make sense; no control path, no paid balance API, no live
 home read, and no browser/daemon/plugin/database — derivation/precedence contract, live golden
-and limits in [docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md). Still
+and limits in [docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md). M22 adds the "Состояние
+Лина" social indicator (`lin board self set|show|auto|clear`, an additive `"self"` block in
+`board-state.json`, a `Лин: …` + `! issue` header line) on branch `lin/m22-indicator` — a
+self-report over a heuristic auto suggestion, with source/age/staleness and local-only metrics;
+it is explicitly not medical and not manipulative, has no runner self-report hook, no
+history/trend and no auto-refresh in the TUI — rules, ethics/privacy notes and limits in
+[docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md). Still
 open: interactive approvals (and a permission-policy switcher), mouse support,
 images/attachments and Markdown rendering, `/fork` branching, background
 jobs/schedules/subagents (a continuable subagent/job engine, catalog and supervision are still
@@ -1841,6 +1948,19 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   `live_120x24.txt`, render sanitization/frame invariants, model async read/sequence/last-good
   retention/composer, and a real bubbletea live program. All tests use `t.TempDir()` homes and
   synthetic journals; no live home, no network, no provider spend.
+- **M22 self indicator (`internal/board/self_test.go`, `render_test.go`, `model_test.go`,
+  `cmd/lin/board_test.go`):** old M19/M20 state loads with no self data and resaves without a
+  `self` key; report+auto+basis roundtrip; hand-edited normalization and 25 malformed-self data
+  errors; set/clear full-replace and no-op behavior; 31 auto-derivation cases (context/
+  compactions/errors/active/queue/tasks/reachable/explicit health/lastError); self-report-over-
+  auto precedence (mixed source, report issue override, auto issue fallback); staleness matrix
+  (2h threshold, undated, future, mixed); exact line/issue/summary formatting and control-byte
+  sanitization; state+live+`--metrics` merge with synthetic journals (compaction/turn errors,
+  missing journal, overrides); metrics-JSON parse (BOM, unknown fields, invalid values, missing
+  file); golden `self_120x24.txt`; unreported line/error screen; NO_COLOR vs colored output;
+  frame-shape invariants for the self fixture; model tick reload; CLI set/show/status/`--json`/
+  staleness/clear and auto state/metrics/live/unknown; live-home sentinel, `.dsh/sessions` and
+  Windows `C:\Linhome` fence refusals; copied-home read-only journal; `self show` read-only.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -1867,7 +1987,9 @@ tools/lin/
                                budget + verified pre-compaction restore point
   internal/board/              M19 minimal line board (state JSON, atomic save, bubbletea model,
                                frame renderer) + M20 read-only live observation (journal discovery,
-                               v4 derivation, mtime cache, live render/status, precedence)
+                               v4 derivation, mtime cache, live render/status, precedence) + M22
+                               "Состояние Лина" self indicator (report/auto state, metrics
+                               derivation, staleness/precedence, header line/issue)
   internal/local/              pinned llama.cpp/GGUF registry, verified resume downloader,
                                loopback server launcher/supervisor, PID records + validated stop,
                                health probes, local turn telemetry
