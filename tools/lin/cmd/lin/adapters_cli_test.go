@@ -148,12 +148,13 @@ func TestAdaptersCLIHelpAndUsage(t *testing.T) {
 		}
 	}
 	code, stdout, _ = runCLI(t, "version")
-	if code != exitOK || !strings.Contains(stdout, "lin 0.15.0") {
+	if code != exitOK || !strings.Contains(stdout, "lin 0.18.0") {
 		t.Fatalf("version: code=%d stdout=%q", code, stdout)
 	}
 	code, _, stderr = runCLI(t)
-	if code != exitUsage || !strings.Contains(stderr, "lin adapters") {
-		t.Fatalf("root usage does not mention M21 adapters: %q", stderr)
+	if code != exitUsage || !strings.Contains(stderr, "lin adapters") || !strings.Contains(stderr, "M21 adapter factory") ||
+		!strings.Contains(stderr, "lin board [status|note|task|busy|free|worklog|context|brain|self]") || !strings.Contains(stderr, "M22 Lin state indicator") {
+		t.Fatalf("root usage does not mention the integrated M19/M20/M22 board and M21 adapters: %q", stderr)
 	}
 	// Missing arguments are usage errors, not panics.
 	if code, _, _ := runCLI(t, "adapters", "build-dataset"); code != exitUsage {

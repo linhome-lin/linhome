@@ -46,15 +46,47 @@ import (
 // replication bound to signed checkpoints (`lin node checkpoint --replicate`,
 // `lin node content ...`) and threshold key backup/recovery (`lin node key ...`);
 // no v4 journal change (see docs/M17-STAGE1.md).
-// 0.15.0 (M21) adds the Stage 3 adapter factory: curated episodes are
-// sanitized into a train/holdout dataset (`lin adapters build-dataset`), a
-// pinned Soup QLoRA profile is planned or run locally/on the laptop worker
-// (`lin adapters train`), an M14-subset + identity/anchor exam with a holdout
-// loss gate yields a fail-closed verdict (`lin adapters eval`), and only a PASS
-// verdict can be promoted into an immutable versioned adapter store with
-// rollback (`lin adapters promote|rollback`); no v4 journal change (see
-// docs/M21-ADAPTER-FACTORY.md).
-const Version = "0.15.0"
+// 0.14.0 (M18) adds the home/worker process boundary: a disposable untrusted
+// worker (`lin worker run`) runs one allowlisted bounded task in a scrubbed
+// environment and returns a hashed outbox; the home (`lin dispatch`) validates
+// every file, enforces timeout/size budgets and kills the process tree, never
+// writes worker output into memory/journals/keys, and can copy verified
+// artifacts only into a reviewed inbox; no v4 journal change (see
+// docs/M18-WORKER.md).
+// 0.15.0 (M19) adds the minimal line board (`lin board`): one terminal screen
+// with a status header (brain route/provider/model/balance, availability) and
+// two panes ("Окно для тебя" notes, "Окно для меня" task/worklog/context/route)
+// over one atomically written JSON state file; no database, no network call, no
+// v4 journal change (see docs/M19-BOARD.md).
+// 0.15.0 (M21, developed in parallel from M18) adds the Stage 3 adapter
+// factory: curated episodes are sanitized into a train/holdout dataset
+// (`lin adapters build-dataset`), a pinned Soup QLoRA profile is planned or run
+// locally/on the laptop worker (`lin adapters train`), an M14-subset +
+// identity/anchor exam with a holdout loss gate yields a fail-closed verdict
+// (`lin adapters eval`), and only a PASS verdict can be promoted into an
+// immutable versioned adapter store with rollback (`lin adapters
+// promote|rollback`); no v4 journal change (see docs/M21-ADAPTER-FACTORY.md).
+// 0.16.0 (M20) adds read-only live observation to the board (`lin board --live`,
+// `lin board status --live`): it discovers/reads the newest (or a pinned) v4
+// session journal under a home, derives route/title/activity/context/compaction/
+// step/tool facts, and polls it by mtime without writing, locking or calling
+// the network; the M19 state file stays authoritative for notes, availability,
+// task, worklog and explicit overrides. No v4 journal change (see
+// docs/M20-BOARD-LIVE.md).
+// 0.17.0 (M22) adds the "Состояние Лина" (Lin state) social indicator to the
+// board: an optional, additive `self` block in board-state.json (schemaVersion
+// stays 1), `lin board self set|show|auto|clear` (explicit self-report over a
+// heuristic auto suggestion derived from local metrics; staleness and source
+// are shown, unknown stays unknown), and a compact "Лин: ..." TUI header line
+// with a highlighted "! issue" line. No network/provider call, no v4 journal
+// change, no database (see docs/M22-STATE-INDICATOR.md).
+// 0.18.0 (M23) integrates the M21 adapter factory with the M19/M20/M22 board
+// line on one branch: `lin adapters ...` and `lin board ...` (including
+// `lin board self ...`) coexist, both feature sets keep their fences and
+// safety gates, M21 manifests record the unified tool version, and the M22
+// `self` block stays additive (schemaVersion 1); no v4 journal change (see
+// docs/M23-INTEGRATION.md).
+const Version = "0.18.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

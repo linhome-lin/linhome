@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M21 adapter factory)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -7,8 +7,15 @@ preflight, the M10 7B local-tier validation, the M11 staged compaction of region
 the local window, the M12 local-runtime preflight/compatibility checks, the M13
 migration-readiness doctor, the M15 distributed-line prototype (from `lin/m13-migration`),
 M17 Stage 1 on branch `lin/m17-stage1` (from `lin/m15-distributed`), the M18 home/worker
-process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`), and the M21 adapter
-factory on branch `lin/m21-adapters` (from `lin/m18-worker`; tool version `0.15.0`):
+process boundary on branch `lin/m18-worker` (from `lin/m17-stage1`), the M19 line board on
+branch `lin/m19-board` (from `lin/m18-worker`), the M20 read-only live board on branch
+`lin/m20-board-live` (from `lin/m19-board`; tool version `0.16.0`), the M22 "Состояние Лина"
+state indicator on branch `lin/m22-indicator` (from `lin/m20-board-live`, including board/M19/M20;
+tool version `0.17.0`), and the M21 adapter factory on branch `lin/m21-adapters` (from
+`lin/m18-worker`, developed in parallel; tool version `0.15.0`). Branch `lin/m23-integration`
+(from `lin/m21-adapters`, merging `lin/m22-indicator`) unites the M19/M20/M22 board line and the
+M21 adapter factory at tool version `0.18.0`; see
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -140,6 +147,34 @@ factory on branch `lin/m21-adapters` (from `lin/m18-worker`; tool version `0.15.
   harness (built-in mock ops, allowlisted `exec`, or the offline-tested `dsh-headless` adapter)
   and writes `result.json` + `manifest.json`. Design, threat model, evidence and limits:
   [docs/M18-WORKER.md](../../docs/M18-WORKER.md); drill: [`tools/m18/`](../m18/README.md).
+- **M19 — the minimal line board (`lin board`).** One terminal screen with a status header and
+  two panes: "Окно для тебя" (Dima's notes, newest first, unread marker; notes are accepted while
+  the line is busy) and "Окно для меня" (current task, route, context/compaction status, work log).
+  The header shows the brain route (local/remote), provider/model and — for a remote/rented brain
+  only — the recorded balance, plus availability ("Свободен" / "Занят до HH:MM — <note>"). State is
+  one atomically written JSON file (`board-state.json`, schemaVersion 1); `lin board status`,
+  `note add|read`, `task set|clear`, `busy|free`, `worklog add`, `context set`, and `brain set`
+  update it from the home/agent without the TUI, and the TUI adds Dima's note with `n`/Enter
+  (`q` quit, `r` reload, auto-refresh every second). No browser, no Electron/WebView2, no
+  database, no network call, no provider spend, and no live-session/route wiring; the board
+  refuses live homes. (M20 adds read-only live journal observation on top; without `--live` this
+  snapshot-only screen is unchanged.) Evidence, state schema, golden render and limits:
+  [docs/M19-BOARD.md](../../docs/M19-BOARD.md).
+- **M20 — the live board (`lin board --live`).** The M19 screen and `lin board status` can now
+  observe a running/copied home read-only: discover the newest (or `--session`-pinned) v4 journal
+  under `--home <dir>`, validate/decode it with the journal package, and derive the real
+  route/provider/model (`request/header`, then `request/context`, then `model/selection`), session
+  title, last activity, context window/billed-token percent, compaction phase and count, current
+  turn/step/status and latest tool call. "Окно для меня" shows those facts; the state file stays
+  authoritative for Dima's notes, availability, task, worklog and explicit overrides
+  (`brain set`, `context set`, cleared by `brain set --mode unknown` / `context clear`). The TUI
+  polls asynchronously on its ~1 s tick (path/mtime/size cache), follows journal rotation, shows a
+  torn final frame from its complete prefix, and keeps the last good snapshot plus a `Live:` error
+  line on a read failure; it never writes/locks the journal or home and makes no network or
+  provider call. Live homes and live journal roots are refused (exit 4); a copied/staged home is
+  allowed. No browser, daemon, plugin, database or paid balance API; read-only observation only,
+  no control. Evidence, derivation/precedence contract, live golden and limits:
+  [docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md).
 - **M21 — adapter factory for Stage 3 ("sleep").** `lin adapters build-dataset` turns explicit
   curated JSONL/Markdown episode sources into a sanitized train/val/sft dataset with a
   group-split holdout and a manifest that records dropped secrets/PII/medical/too-short rows by
@@ -156,6 +191,22 @@ factory on branch `lin/m21-adapters` (from `lin/m18-worker`; tool version `0.15.
   or rolls back. Design, evidence, failure modes and the 48 GB runbook:
   [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md); assets and fake Soup runner:
   [`tools/m21/`](../m21/README.md).
+- **M22 — "Состояние Лина" (Lin state social indicator).** The board header gains a compact
+  `Лин: …` line (clarity dots, load %, health, optional mood, source/age, optional note) plus a
+  highlighted `! issue` line: a friendly, honest signal from Lin to Dima ("something may be
+  wrong"), **not** a medical/mental-health measurement and **not** a tool to pressure or
+  manipulate anyone. `lin board self set` is Lin's explicit self-report (clarity, load, health,
+  mood, issue, note; timestamped, source `self`); `lin board self auto` derives a *labelled
+  suggestion* from local metrics only (state context percent, unread notes, current task; the
+  M20 journal view with `--live` on a copied/staged home; or a `--metrics <file>` JSON) and
+  stores its `basis`; `self show [--json]` prints the raw report, auto, basis and resolved line;
+  `self clear [--all]` drops the report (and auto). Precedence is per field (self-report over
+  auto; mood/note report-only); every source carries its age and `(устарел)` past 2h; unknown
+  stays `—`/`unknown` and nothing is invented. The optional `"self"` block is additive in
+  `board-state.json` (`schemaVersion` stays **1**; old states load, older readers ignore it). No
+  network/provider call, no live-home read (state/`--live`/`--metrics` are fenced, exit 4), no
+  wake/control, no database. Evidence, rules, ethics/privacy notes and limits:
+  [docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -194,10 +245,18 @@ go build -o lin     ./cmd/lin     # POSIX
 ```
 
 Dependencies: the Go standard library, `github.com/klauspost/compress/zstd` (journal frames),
-`modernc.org/sqlite` (M5 memory, pure Go / no CGO), and — for the M7 TUI only —
-`charm.land/bubbletea/v2` + `charm.land/lipgloss/v2` (pinned in `go.mod`/`go.sum`). The
+`modernc.org/sqlite` (M5 memory, pure Go / no CGO), and — for the native terminal screens
+(M7 TUI and M19 board) only — `charm.land/bubbletea/v2` + `charm.land/lipgloss/v2` (pinned in
+`go.mod`/`go.sum`). The
 journal, gateway, tools, chat runner, and memory packages do not import the UI dependency
-closure. **The module does not vendor its dependencies**: the SQLite driver's generated Go
+closure. M19/M20's `lin board` reuses the same bubbletea/lipgloss closure (through
+`internal/tui`'s terminal helpers) and keeps its state in a JSON file, so it adds no dependency
+and no database (the board does not link C SQLite or touch the M5 SQLite store); M20's live
+observation reads journals with the existing `internal/journal` package only, so it adds no
+dependency either. M21's `lin adapters` uses the Go standard library plus the existing
+`internal/{journal,local,adapters}` packages; Soup 0.78.1 is an external, pinned operator tool,
+not a Go dependency, so M21 adds no dependency and no database either. **The module
+does not vendor its dependencies**: the SQLite driver's generated Go
 translation is ~130 MB of sources, which would balloon the repository for no runtime benefit,
 so `go.sum` pins exact hashes instead. A fresh checkout needs one `go mod download` (network)
 and is fully offline afterwards; M5's driver tradeoff (CGO-free portability vs the large
@@ -214,11 +273,15 @@ lin journal segment <file> --out <dir> [--segment-events N] [--segment-bytes N]
 lin journal stitch <archive-dir> --out <file>
 lin chat [options] [task words...]
 lin tui [options]
+lin board [--live [--session <id>]] [state flags]
+lin board [status|note|task|busy|free|worklog|context|brain|self] [--live [--session <id>]] [options]
+lin board self <set|show|auto|clear> [options]
 lin compact --session-id <id> [options]
 lin local <list|check|fetch|start|stop|status|test> [options]
 lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
 lin worker run --work <work-dir> [--allow <name=path>]... [--json]
 lin dispatch [options]
+lin adapters <build-dataset|train|eval|promote|rollback|list> [options]
 lin version
 ```
 
@@ -1293,13 +1356,181 @@ decision for a live run. It is one-shot: no continuable subagent, background job
 resumption. Work dirs/outboxes/inboxes are not replicated by M15/M17; only home-reviewed writes
 become line content. See [docs/M18-WORKER.md](../../docs/M18-WORKER.md) §5.
 
+## M19: the minimal line board (`lin board`)
+
+M19 is the one-screen interface Dima sketched, with no Electron, no WebView2, no browser, and no
+database: a native bubbletea TUI that shows a status header and two panes over one atomically
+written JSON state file. Design, state schema, golden text render and limits:
+[docs/M19-BOARD.md](../../docs/M19-BOARD.md). Version at M19: `lin 0.15.0` (M20 bumps it to
+`0.16.0`, M22 to `0.17.0`, and the M23 integration to `0.18.0`); no new dependency, no v4
+session-journal or node event-log change, and no new database.
+
+```powershell
+# open the board (one screen; the TUI re-reads the state file every second)
+lin board --state D:\lin-workshop\home\board-state.json
+
+# the home/agent updates its own pane and the header without the TUI:
+lin board brain set --mode remote --provider deepseek --model deepseek-flash `
+  --balance 12.50 --currency USD --state <state>
+lin board busy --until 14:30 --note "Работаю. Можешь писать" --state <state>
+lin board note add "Не забудь про тесты." --state <state>        # from Dima; waits while busy
+lin board task set "M19 board" --state <state>
+lin board worklog add "Пишу internal/board" --state <state>
+lin board context set --phase working --percent 34 --note "12k/32k" --state <state>
+lin board status --state <state>                                  # human or --json
+lin board note read --all --state <state>                         # acknowledge Dima's notes
+```
+
+What M19 is and is not:
+
+- **One screen, two panes.** `Окно для тебя` lists Dima's notes newest-first with `●` unread /
+  `○` read markers and an unread count in the title; `Окно для меня` shows the current task
+  (`Сейчас:`), route (`Маршрут:`), context/compaction status (`Контекст:`), and work log
+  (`Журнал работы:`). At >= 80 columns the panes sit side by side; below that they stack.
+- **Status header.** `brain:` shows `local`/`remote`/`unknown`, provider/model, and — only for a
+  remote (rented) brain — `balance: <n> <currency>` (or `balance: unknown` when no balance is
+  recorded). Availability is `Свободен` or `Занят до HH:MM — <note>`; a busy state whose deadline
+  has passed renders as `Свободен`. A local brain never shows a balance, even if a hand-edited
+  state carries one.
+- **One JSON file, no DB.** `board-state.json` (schemaVersion 1; `--state` or
+  `$LIN_BOARD_STATE`, else `<home>/board-state.json` where home is `--home`, `$LIN_HOME`, or
+  `<cwd>/.lin-home`). Writes go through a same-directory temp file, fsync and rename, so a reader
+  opens either the old or the new document (the temp file never carries the target name);
+  concurrent writers are last-write-wins. Notes/text are bounded (200
+  notes, 100 worklog entries, 4 KiB note/worklog text) and every rendered string is
+  terminal-sanitized (whole ANSI/OSC/DCS sequences dropped, C0/C1 and bidi stripped).
+- **No live wiring, no paid API.** The brain/balance/availability/context fields are a snapshot
+  written by the home/agent through the CLI; the board never reads a live session, never calls a
+  provider, and has no paid balance API. Dima's notes wait in the state file; there is no wake,
+  push, or schedule.
+- **Local TTY only.** No auth: anyone/anything that can write the state file or type at the TTY
+  can change what the board shows; file mode is 0600 on POSIX. The board refuses any state path
+  that overlaps a live home (`DSH_HOME`, `~/.dsh`, `C:\Linhome\home`, `C:\Linhome`) or a live
+  journal path before reading or writing anything.
+- **Keys and composer.** `q` or `ctrl+c` quits (while not typing); `r` reloads; `n` or `Enter`
+  opens the one-line note composer; `Enter` saves the note as Dima (unread), `Esc` cancels,
+  `ctrl+c` cancels the composer. The board reloads the state file every second, so CLI updates
+  appear live. A malformed state file shows an error screen (with `r повторить`) instead of
+  panes and is never overwritten by the TUI.
+- **Not covered:** no live session/route observation (M20 adds read-only live observation; see
+  below), no provider balance API, no mouse, no
+  scrolling/paging (long lists are cut with `…` / `… ещё: N`; `status --json` or the file has
+  everything), no auth, no multi-writer transactions or locking, no notifications, no images or
+  Markdown, and no database. The living-memory `/memory board` (`session_boards`) is unrelated;
+  `lin board` is its own screen and state file. See
+  [docs/M19-BOARD.md](../../docs/M19-BOARD.md) §5.
+
+Tests (offline; temp dirs only, no provider call, no network): `go test ./internal/board`
+(47 test functions: state roundtrip/validation, availability and brain formatting, six golden
+renders, frame-shape/sanitization/truncation, key/composer/tick model tests, and one real
+bubbletea program test) and `go test ./cmd/lin -run TestBoard` (6 CLI test functions: help,
+read-only missing state, every subcommand, path resolution/env precedence, live-home refusal,
+and data-error exit codes). Golden frames live under `internal/board/testdata/`; regenerate them
+deliberately with `UPDATE_GOLDENS=1 go test ./internal/board -run TestRenderGolden` and review
+the diff.
+
+## M20: read-only live board (`lin board --live`)
+
+M20 lets the same one-screen board and `lin board status` show **real data from a running or
+copied home** without a browser, daemon, plugin, database, network call or provider spend. It is
+read-only observation: discover the newest (or pinned) v4 session journal under a home, decode it
+with the existing journal package, and derive what Lin is doing. The M19 state file stays
+authoritative for Dima's notes, availability, task, worklog and explicit overrides. Full
+derivation/precedence contract, JSON shape, torn/rotation behavior and limits:
+[docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md). Version at M20: `lin 0.16.0` (now
+`0.18.0` on `lin/m23-integration`); no new dependency,
+no v4 journal or node event-log change, no database, no state schema change (`schemaVersion` 1).
+
+```powershell
+# observe a copied/staged home (a live home is refused, exit 4); TUI polls the journal ~1s
+lin board --live --home D:\lin-workshop\home
+lin board --live --home D:\lin-workshop\home --session session-...   # pin one session
+
+# one-shot status: effective + raw derived facts
+lin board status --live --home D:\lin-workshop\home
+lin board status --live --home D:\lin-workshop\home --json
+
+# explicit overrides still win; clear them to return to live values
+lin board brain set --mode remote --provider deepseek-official --model deepseek-flash `
+  --balance 12.50 --currency USD --home D:\lin-workshop\home
+lin board context set --phase working --percent 34 --note "12k/32k" --home D:\lin-workshop\home
+lin board context clear --home D:\lin-workshop\home
+lin board brain set --mode unknown --home D:\lin-workshop\home
+```
+
+What it derives from the journal (latest-wins; unknown/malformed data payloads are ignored, the
+container/rows stay validated):
+
+- **Route:** `request/header` `header.config` provider/model/reasoningEffort/maxTokens, falling
+  back to `request/context` then `model/selection`; `routeSource` names the winner
+  (`remote · deepseek-official/deepseek-flash`, `local · qwen2.5-7b`). A remote live route has
+  `balance: unknown`; a local one never shows a balance.
+- **Session:** header id/cwd/preset/createdAt; `session/title`, else the first human prompt's
+  first line (≤80 runes), else the session id.
+- **Activity:** last complete event time/type/seq and event count; header createdAt fallback;
+  `ageSeconds` and Russian relative age; `torn`/`tornAt` for an incomplete final frame.
+- **Context/compaction:** last `request/context.contextWindow` (legacy header window fallback)
+  plus last `assistant/message` usage (`input + cacheRead + cacheWrite`) → rounded percent and an
+  approximate `21k/49k` note only when both exist; `compaction/start|summary|end` and
+  `session/end-seed` → `ok` / `compacting` / `compacted` (count + time) / `error` (reason).
+- **Step/status/tool:** `turn/start`, `step/start`, `step/end`, `turn/end` → `working` /
+  `compacting` / `idle` / `error` / `aborted` / `max-tokens`, turn/step numbers and open flags;
+  latest `tool/call` name while the turn is open (always in JSON `latestTool`).
+
+State-vs-live precedence in live mode:
+
+| Field | Live mode source | Clear / override |
+|---|---|---|
+| Notes, availability, task (`Сейчас:`), worklog | state only | existing M19 CLI |
+| Header `brain:` + `Маршрут:` | explicit state `brain` (balance included); else live route | `brain set ...` / `brain set --mode unknown` |
+| `Контекст:` / `contextText` | explicit state `context`; else live context; neither → `unknown` | `context set ...` / `context clear` |
+| `Сессия:`, `Активность:`, `Статус:`, `Компакция:` | live only | none (no state override) |
+| `live.*` in `status --json` | always raw journal-derived | none |
+
+Full `status --live --json` carries `live` with `found`, `sessionId`, `title`/`titleSource`,
+`provider`, `model`, `effort`, `mode`, `route`, `routeSource`, `status`, `turn`, `step`,
+`latestTool`, `activity`, `context`, `compaction` (plus top-level effective `brainText`,
+`routeText`, `contextText`; raw state `brain`/`context` stay state snapshots). With no journal,
+`status --live` exits 0 with `found=false` (`session: <none>`); a pinned missing session, corrupt
+journal/container or wrong header version is exit 3.
+
+The live screen adds `· live` to the identity line and `Сессия:` / `Активность:` / `Статус:` /
+`Компакция:` to "Окно для меня" (see
+[`live_120x24.txt`](internal/board/testdata/live_120x24.txt)); snapshot-only mode is
+byte-for-byte the M19 screen. The TUI polls on the same ~1 s tick with an **asynchronous** read
+and a `(path, mtime, size)` cache, follows a newer journal (rotation), shows a torn tail from its
+complete prefix, and on a read error keeps the last good snapshot plus `Live: ошибка — …`; no
+read error blocks keys or crashes the program. The composer still writes only the state file.
+
+Safety and honest limits: read-only (no write/lease/lock/network/provider call), no control (no
+send/cancel/model switch/compaction), no paid balance API, no live-home observation — the state
+path, live home and `<home>/sessions` are fenced against `DSH_HOME`, `~/.dsh`, `C:\Linhome\home`,
+`C:\Linhome`, `*/.dsh/sessions` and `<DSH_HOME>/sessions` (exit 4; a copied/staged temp home is
+allowed), and the fence is lexical (no symlink resolution). Uncommitted streaming output is not
+visible (durable rows only); auto-discovery is newest-mtime and does not filter subagent journals
+(pin `--session`); percent is approximate and unknown without both window and usage; a changed
+large journal costs one full `Analyze` (the mtime cache avoids re-decoding unchanged files); no
+incremental tail decode, file watcher, session picker or control path. No auth; state stays
+last-write-wins JSON. See [docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md) §5.
+
+Tests (offline; `t.TempDir()` homes and synthetic v4 journals only, no provider call, no
+network): `go test ./internal/board` (74 test functions: existing 47 + 15 live
+derivation/reader/format/precedence + 6 live render including golden `live_120x24.txt` + 5 live
+model + 1 live program) and `go test ./cmd/lin -run TestBoard` (10 functions: existing 6 + live
+JSON/human, missing/torn/corrupt/pin, precedence + `context clear`, fence/read-only/TUI
+fast-fail). Regenerate goldens deliberately with
+`UPDATE_GOLDENS=1 go test ./internal/board -run TestRenderGolden` and review the diff.
+
 ## M21: the adapter factory (`lin adapters`)
 
 M21 is the controlled path from **curated episodes** to a **versioned adapter** for Stage 3
 ("sleep"): sanitize -> train a pinned QLoRA profile -> exam -> operator promotion -> rollback.
 It is not automatic weight modification. Full design, memory model, promotion rules, failure
 modes, evidence and 48 GB runbook: [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md).
-Assets, exam and remote runners: [`tools/m21/`](../m21/README.md).
+Assets, exam and remote runners: [`tools/m21/`](../m21/README.md). Version: originally
+`lin 0.15.0` on `lin/m21-adapters`; the M23 integration unifies it at `lin 0.18.0` (M21 manifests
+record `journal.Version`, so a run written on the integrated branch says `lin 0.18.0`). No new
+dependency and no v4 journal change; Soup 0.78.1 is an external, pinned operator tool.
 
 ```powershell
 $lin = 'tools\lin\lin.exe'
@@ -1331,8 +1562,9 @@ $lin = 'tools\lin\lin.exe'
 ```
 
 What M21 proves (offline; `internal/adapters` 29 test functions / 36 cases incl. subtests +
-`cmd/lin` 3 adapters CLI test functions; full `go test ./...` green; `gofmt`/`go vet` clean;
-[`tools/m21/run-m21-drill.ps1`](../m21/run-m21-drill.ps1) **34 checks passed, 0 failed**):
+`cmd/lin` 3 adapters CLI test functions; M21 branch `go test ./...` green; `gofmt`/`go vet` clean;
+[`tools/m21/run-m21-drill.ps1`](../m21/run-m21-drill.ps1) **34 checks passed, 0 failed** at M21;
+re-run on `lin/m23-integration`: **36 checks passed, 0 failed** — 34 M21 + 2 integration):
 
 - **Sanitized dataset.** Explicit JSONL/Markdown episode sources; secrets, PII (email, phone,
   Luhn-valid card, SNILS), medical, too-short/too-long, duplicate and invalid rows are dropped and
@@ -1376,6 +1608,135 @@ must not run `train --execute`, `promote` or `rollback`; the confirmation flags 
 operator gate, not a sandbox. See
 [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md) §11.
 
+## M22: "Состояние Лина" — the Lin state social indicator (`lin board self`)
+
+M22 adds a small social indicator to the same board and state file, per Dima's idea: a person
+shows their internal state (temperature/pressure/mood) so the other can see "something may be
+wrong". It is friendly, honest and explicitly **not** manipulative or medical: see
+[docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md) §0 and §6 before using it.
+Version at M22: `lin 0.17.0`; the M23 integration bumps it to `0.18.0`; no new dependency, no v4
+journal/node event-log change, no database, no
+state schema bump (`schemaVersion` stays **1**: the `"self"` object is optional/additive; old
+states load and older readers ignore it).
+
+Fields: `clarity` (`clear` ●●●● | `foggy` ●●●○ | `strained` ●●○○ | `overloaded` ●○○○),
+`load` (0..100 %), `health` (`ok` | `degraded` | `error` — model/backend path), optional `mood`
+(`calm` | `focused` | `tired` | `tense` | `hopeful` | `sad` | `happy`), `issue` (short free text
+or empty), optional `note` (one-line human explanation), timestamp + `source` (`self` report or
+`auto` suggestion).
+
+```powershell
+# Lin's explicit self-report (full replace; omitted fields fall back to auto):
+lin board self set --clarity strained --load 62 --health degraded --mood tired `
+  --issue "lost a fact" --note "не могу вспомнить, о чём договорились" --state <state>
+lin board self show --state <state>                 # human; --json adds report/auto/basis
+
+# Suggested state from local metrics only (never from C:\Linhome or a live home):
+lin board self auto --state <state>                 # state context %, unread notes, current task
+lin board self auto --live --home D:\staged\home --state <state>   # M20 journal view, read-only
+lin board self auto --metrics D:\staged\metrics.json --state <state>
+
+lin board self clear --state <state>                # drop the report, keep the auto fallback
+lin board self clear --all --state <state>          # drop both
+```
+
+What it is and is not:
+
+- **Compact header line.** After availability and before the rule the board paints
+  `Лин: ясность ●●○○ · нагрузка 62% · самочувствие degraded · настроение tired · самоотчёт 2 ч
+  назад (устарел) + авто 7 мин назад` (wrapped at the terminal width), then `! lost a fact` in a
+  highlighted warning line (red when health is `error` or clarity `overloaded`). With no report
+  and no auto it says `Лин: состояние не сообщалось`; unknown fields are `—`. All content is in
+  the plain text (dots/words/`!`/ages) and NO_COLOR renders the same text without escapes; color
+  only emphasizes severity. See golden
+  [`self_120x24.txt`](internal/board/testdata/self_120x24.txt).
+- **Self-report over auto, per field.** `self set` stores `report` (source `self`, `at` = now);
+  `self auto` stores `auto` + `basis` (source `auto`, `at` = metrics observation time). Each
+  displayed field is the report value if set, else the auto value, else unknown; mood and note are
+  report-only; issue falls back to auto while the report leaves it empty. The source label names
+  the contributors (`самоотчёт …`, `авто …`, or `… + …`), and every source carries its age.
+  Older than **2 h** (or undated) → `(устарел)` / `(время неизвестно)`. `self show --json`
+  exposes `report`, `auto`, `effective`, `sourceLabel`, `ageSeconds`, `stale`, `schemaVersion`;
+  `status --json` adds `self`, `selfEffective`, `selfText`, `selfIssue`, `selfSourceLabel`,
+  `selfStale`.
+- **Auto metrics are local and honest.** Sources, lowest precedence first: state (`context.
+  percent`, queue = unread Dima notes, activeTasks = 1 when `Сейчас:` is set), M20 live
+  (`--live`, copied home only: context percent if the state does not override it, compaction
+  count/active, error signals = last turn error + compaction error, last error text), and
+  `--metrics <file>` (contextPercent, compactions, compactionActive, errors, queue, activeTasks,
+  reachable, health, lastError, source, at). Rules: clarity `overloaded` at context ≥85 / errors
+  ≥3 / (compaction active and context ≥70); `strained` at context ≥70 / errors ≥1 / active;
+  `foggy` at context ≥50 / compactions ≥1; else `clear` (unknown without any signal). Load =
+  max(context %, 10/queued item + 20/active task); health from `reachable`/`health`/errors
+  (never probed); issue from lastError → errors → compaction → context ≥70% → queue ≥5. Unknown
+  stays unknown; no metrics → `self auto` prints `unknown` and clears a stored auto (never
+  creates a state file). The board never reads `C:\Linhome`/a live home: state path, live
+  home/sessions and the metrics file are fenced (exit 4) before any read.
+- **Status.** `lin board status` gains `self`, `self-source`, `self-issue`; `status --json`
+  gains `self`, `selfEffective`, `selfText`, `selfIssue`, `selfSourceLabel`, `selfStale`.
+- **Not covered:** no clinical/mental-health meaning, no diagnosis; no history/trends; no
+  automatic runner self-report and no auto-refresh inside the TUI (run `self auto`); auto's
+  `errors` is the snapshot's error signals (0..2; pass `--metrics` for a real count), `queue` is
+  unread notes (no real task queue), `health` is not a live probe, `compactions` is historical;
+  no per-field timestamps; a report that omits `issue` lets an auto issue show; plaintext state,
+  no auth/encryption/lock/replication; the fence is lexical (no symlinks/8.3); no wake/control.
+  See [docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md) §7.
+
+Tests (offline; temp dirs, synthetic journals and state/metrics files only, no provider call, no
+network): `go test ./internal/board` (93 top-level functions: M20's 74 + 12 self unit + 6 self
+render including golden `self_120x24.txt` + 1 self model; 90.8% statement coverage) and
+`go test ./cmd/lin -run TestBoard` (13 functions: M20's 10 + 3 self CLI covering set/show/status/
+clear/JSON/staleness/precedence, auto from state/metrics/live, and live-home/metrics fences with
+a byte-untouched sentinel). Existing goldens changed only in `lin 0.17.0` and the
+`Лин: состояние не сообщалось` header line at M22; on the M23 integration the same eight frames
+carry `lin 0.18.0` with no layout change. Regenerate goldens deliberately with
+`UPDATE_GOLDENS=1 go test ./internal/board -run TestRenderGolden` and review the diff.
+
+## M23: integration of M21 adapters and the M19/M20/M22 board
+
+`lin/m23-integration` starts from `lin/m21-adapters` (`2fba4de7`) and merges `lin/m22-indicator`
+(`ce52b896`, itself built on `lin/m20-board-live` / `lin/m19-board`), so one branch carries both
+feature sets at unified tool version `0.18.0`. Both command groups work side by side:
+`lin adapters ...` (M21) and `lin board ...` / `lin board self ...` (M19/M20/M22), along with all
+existing commands; `lin --help` lists both and `lin --version` prints `lin 0.18.0`.
+
+They occupy separate concerns and separate durable state, so they coexist without a shared
+writer or a schema change:
+
+| Concern | M19/M20/M22 board line | M21 adapter factory |
+|---|---|---|
+| Commands | `lin board`, `lin board status\|note\|task\|busy\|free\|worklog\|context\|brain\|self`, `lin board self ...` | `lin adapters build-dataset\|train\|eval\|promote\|rollback\|list` |
+| Durable state | `board-state.json` (schemaVersion 1; optional additive `self` block) | run/dataset/eval directories + immutable `adapters/YYYYMMDD-HHMM/` store |
+| Reads | state file; M20 read-only v4 journal observation on copied/staged homes; optional `--metrics` | explicit curated sources, dataset, run dir, store, Soup binaries (never an implicit home) |
+| Network/provider | none (no paid balance API) | Soup QLoRA train/infer, local or laptop via ssh/scp (operator only) |
+| Write fences | live state path, live home, sessions, metrics file fenced (exit 4) | live home/sessions, symlink and overwrite fences; `--confirm`/`--confirm-remote` gates |
+| Phase | daily observability + self-report | offline Stage 3 "sleep" pipeline |
+
+They share `internal/journal` (tool version and the v4 reader), `internal/tui` display helpers
+(the board reuses M7's sanitization/width/color contract), and the same `cmd/lin` CLI/exit-code
+contract — but neither writes the other's state and neither writes the live home, live journals,
+memory DB or live weights. M21 stays operator-gated (`--execute --confirm`, `--confirm-remote`,
+`promote --confirm`, `rollback --confirm`); agents may prepare/build/plan/evaluate only. M22's
+`self` block stays additive (`schemaVersion` 1) and unchanged; the M21 adapter/manifest schema is
+unchanged apart from `toolVersion` now being `0.18.0`. No board display of adapter runs/rollback
+and no M21-driven `self auto` wiring was added — the two surfaces are deliberately independent.
+
+Merge conflicts resolved: `internal/journal/util.go` (version `0.18.0`, all M18/M19/M20/M21/M22
+notes kept in one history), `cmd/lin/main.go` (root usage lists M19/M20 board, M21 adapters and
+M22 state indicator; both subcommands registered), `cmd/lin/{doctor,worker,board,adapters}_*_test.go`
+(version assertions `0.18.0`; help/version tests assert both command groups), `internal/board`
+render/model tests and all eight goldens (only the identity line `lin 0.17.0` -> `lin 0.18.0`),
+the testdata/CLI fixtures, `tools/lin/README.md` (M19/M20/M21/M22 sections all kept) and
+`tools/lin/.gitignore` (both ignores kept). Design of the integration, the exact conflict list,
+test evidence and remaining risks:
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md).
+
+Offline verification on the integrated tree: `gofmt -l .` and `go vet ./...` are clean,
+`go test ./... -count=1` is green for every non-empty package, `internal/board` is at 90.8%
+statement coverage (93 top-level functions), `internal/adapters` at 76.0% (29 functions), and the
+M21 offline drill passes **36 checks** (34 M21 + 2 M23 integration checks). Exact timings are in
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md) §3 and §6.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -1413,7 +1774,31 @@ backup/recovery on branch `lin/m17-stage1` — evidence, threat model and limits
 [docs/M17-STAGE1.md](../../docs/M17-STAGE1.md). M18 adds the home/worker process boundary
 (`lin dispatch`, `lin worker run`, reviewed inbox) on branch `lin/m18-worker` — evidence, threat
 model and limits in [docs/M18-WORKER.md](../../docs/M18-WORKER.md); its worker is one-shot and
-is not a delegation engine. Still
+is not a delegation engine. M19 adds the minimal line board (`lin board`) on branch
+`lin/m19-board` — a local TTY status header and two panes over an atomically written JSON state
+file, updated by `lin board ...` subcommands or Dima's note composer; it is not wired to a live
+session or route, has no paid balance API, and is not a browser or Electron surface — evidence,
+golden render, schema and limits in [docs/M19-BOARD.md](../../docs/M19-BOARD.md). M20 adds
+read-only live observation to that board (`lin board --live`, `lin board status --live`) on branch
+`lin/m20-board-live` — route/title/activity/context/compaction/step/tool derived from one v4
+session journal, polled ~1 s with an async mtime cache; state notes/availability/task/worklog and
+explicit overrides still win where they make sense; no control path, no paid balance API, no live
+home read, and no browser/daemon/plugin/database — derivation/precedence contract, live golden
+and limits in [docs/M20-BOARD-LIVE.md](../../docs/M20-BOARD-LIVE.md). M22 adds the "Состояние
+Лина" social indicator (`lin board self set|show|auto|clear`, an additive `"self"` block in
+`board-state.json`, a `Лин: …` + `! issue` header line) on branch `lin/m22-indicator` — a
+self-report over a heuristic auto suggestion, with source/age/staleness and local-only metrics;
+it is explicitly not medical and not manipulative, has no runner self-report hook, no
+history/trend and no auto-refresh in the TUI — rules, ethics/privacy notes and limits in
+[docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md). M21 adds the Stage 3 adapter
+factory (`lin adapters build-dataset|train|eval|promote|rollback|list`) on branch
+`lin/m21-adapters` — sanitized dataset, pinned QLoRA plans, verified local/laptop training,
+fail-closed exam, immutable store and rollback; no 48 GB run yet, no serving/merge/export
+integration, and only the operator trains/promotes/rolls back — evidence, failure modes and
+limits in [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md). M23
+(`lin/m23-integration`) merges M21 with the M19/M20/M22 board line at version `0.18.0`; both
+command groups work on one branch and neither writes the other's state — integration notes in
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md). Still
 open: interactive approvals (and a permission-policy switcher), mouse support,
 images/attachments and Markdown rendering, `/fork` branching, background
 jobs/schedules/subagents (a continuable subagent/job engine, catalog and supervision are still
@@ -1622,6 +2007,24 @@ powershell -File ..\m17\run-m17-drill.ps1 -Only failover -SkipWeb -SkipDshHarnes
 go test ./internal/worker -v
 go test ./cmd/lin -run 'TestWorker|TestDispatch' -v
 powershell -File ..\m18\run-m18-drill.ps1          # 109 checks: fences, env scrub, tree kill, untrusted outboxes, adopt, DSH adapter
+
+# M19/M20: minimal board and read-only live board (offline; synthetic v4 journals + temp homes)
+go test ./internal/board -v
+go test ./cmd/lin -run 'TestBoard' -v
+
+# M22: state indicator (offline; temp state/metrics files + synthetic journals)
+go test ./internal/board -run 'TestSelf|TestRenderSelf|TestRenderGoldenSelf|TestModelSelf' -v
+go test ./cmd/lin -run 'TestBoardSelf' -v
+
+# M21: adapter factory (offline; fake Soup runner built in TestMain; no training, GPU or network)
+go test ./internal/adapters -v
+go test ./cmd/lin -run 'TestAdapters' -v
+powershell -File ..\m21\run-m21-drill.ps1          # offline drill with the fake Soup runner (36 checks: 34 M21 + 2 M23)
+
+# M23 integration: both command groups, unified version, board goldens
+go test ./... -count=1
+go test ./internal/board -run TestRenderGolden -count=1
+go test ./cmd/lin -run 'TestBoardHelpAndRootUsage|TestAdaptersCLIHelpAndUsage|TestWorkerCLIHelpAndVersion' -v
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -1715,6 +2118,45 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   three resumed turns and a replayed continuation request; safety/exit-code matrix. The
   `tools/m17` script additionally drives the shipped DSH reader/UI and M4 web drill on the
   restored home (full run: 121 checks passed, 0 failed).
+- **M19/M20 board (`internal/board`, `cmd/lin/board_test.go`):** M19 state roundtrip/validation/
+  bounds/mutators, availability/brain/context formatting, six golden renders,
+  frame-shape/sanitization/truncation, composer/key/tick/error model tests and one real bubbletea
+  program; M20 live derivation from synthetic v4 journals (route precedence, title fallbacks,
+  activity, context window+usage percent, compaction phases, turn/step/status, latest tool),
+  newest-mtime discovery + `--session` + rotation, torn zstd/plain tails from the complete prefix,
+  missing/live-home/state-path fences (sentinel `DSH_HOME`), corrupt container/wrong version data
+  errors, mtime-cache refresh + cached error + recovery, state-vs-live precedence, live golden
+  `live_120x24.txt`, render sanitization/frame invariants, model async read/sequence/last-good
+  retention/composer, and a real bubbletea live program. All tests use `t.TempDir()` homes and
+  synthetic journals; no live home, no network, no provider spend.
+- **M22 self indicator (`internal/board/self_test.go`, `render_test.go`, `model_test.go`,
+  `cmd/lin/board_test.go`):** old M19/M20 state loads with no self data and resaves without a
+  `self` key; report+auto+basis roundtrip; hand-edited normalization and 25 malformed-self data
+  errors; set/clear full-replace and no-op behavior; 31 auto-derivation cases (context/
+  compactions/errors/active/queue/tasks/reachable/explicit health/lastError); self-report-over-
+  auto precedence (mixed source, report issue override, auto issue fallback); staleness matrix
+  (2h threshold, undated, future, mixed); exact line/issue/summary formatting and control-byte
+  sanitization; state+live+`--metrics` merge with synthetic journals (compaction/turn errors,
+  missing journal, overrides); metrics-JSON parse (BOM, unknown fields, invalid values, missing
+  file); golden `self_120x24.txt`; unreported line/error screen; NO_COLOR vs colored output;
+  frame-shape invariants for the self fixture; model tick reload; CLI set/show/status/`--json`/
+  staleness/clear and auto state/metrics/live/unknown; live-home sentinel, `.dsh/sessions` and
+  Windows `C:\Linhome` fence refusals; copied-home read-only journal; `self show` read-only.
+- **M21 adapter factory (`internal/adapters`, `cmd/lin/adapters.go`, `cmd/lin/adapters_cli_test.go`,
+  `cmd/linm21mock`, `tools/m21/`):** dataset sanitization/drop accounting/`--strict`/fences and
+  no implicit home read; group-split holdout invariants and Soup `valSplit` alignment;
+  `LoadDataset` tamper/secret re-scan; pinned profile/YAML equality and explicit LoRA targets;
+  dry-run plan; fake-Soup local execute (version/doctor/base/hash/tensors/holdout-loss/step
+  checks, failure evidence, missing holdout loss) and simulated-laptop scp/ssh transport;
+  confirmation refusals; fail-closed exam (M14 identity/anchor subset, tampered adapters,
+  missing/mismatched responses, holdout gate, baseline delta); immutable promote/rollback,
+  overwrite/hash/store fences. All 29 test functions (36 cases incl. subtests) use temp dirs and
+  the offline fake Soup runner; no GPU, network, provider call or live home.
+- **M23 integration (`cmd/lin/main.go`, `cmd/lin/*_test.go`, `internal/journal/util.go`,
+  `internal/board/testdata/*.txt`):** unified `lin 0.18.0` (doctor version, worker/board/adapters
+  version assertions and all eight board goldens); root help/usage lists both `lin board ...`
+  (with M22) and `lin adapters ...` (with M21), and each command group's tests assert the other
+  group is still advertised; the full `go test ./...` suite runs both feature sets on one binary.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -1724,8 +2166,8 @@ root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\session
 
 ```text
 tools/lin/
-  cmd/lin/                     CLI: journal, chat, tui, compact, local, doctor, node commands,
-                               exit codes, reports
+  cmd/lin/                     CLI: journal, chat, tui, board/board self, compact, local, doctor,
+                               node, worker/dispatch, adapters commands, exit codes, reports
   cmd/linmock/                 offline loopback Messages endpoint for drills (dev helper;
                                scripts: tool-then-text, memory-then-text, text-only)
   cmd/linworkermock/           M18 mock worker / allowlisted harness / offline fake dsh (dev helper)
@@ -1740,6 +2182,14 @@ tools/lin/
                                (JSON/plain), session lifecycle and crash repair, M3 UI state rows +
                                title + packed assistant stream, M6 compaction engine + DSH token
                                budget + verified pre-compaction restore point
+  internal/tui/                M7 native terminal UI (bubbletea model, transcript, editor, commands)
+                               + shared display helpers (width/sanitization/color) used by the
+                               M19/M20/M22 board
+  internal/board/              M19 minimal line board (state JSON, atomic save, bubbletea model,
+                               frame renderer) + M20 read-only live observation (journal discovery,
+                               v4 derivation, mtime cache, live render/status, precedence) + M22
+                               "Состояние Лина" self indicator (report/auto state, metrics
+                               derivation, staleness/precedence, header line/issue)
   internal/local/              pinned llama.cpp/GGUF registry, verified resume downloader,
                                loopback server launcher/supervisor, PID records + validated stop,
                                health probes, local turn telemetry

@@ -26,6 +26,15 @@ Related: [`docs/DISTRIBUTED-LINE.md`](DISTRIBUTED-LINE.md) (M15),
 [`docs/M17-STAGE1.md`](M17-STAGE1.md) (M17 Stage 1),
 [`docs/MIGRATION-PLAN.md`](MIGRATION-PLAN.md) (the `subagents_jobs` gap).
 
+**M23 integration (2026-12-18).** Branch `lin/m23-integration` (from `lin/m21-adapters`
+`2fba4de7`, merging `lin/m22-indicator` `ce52b896`) carries M18 together with the M19/M20/M22
+board line and the M21 adapter factory at unified tool version `0.18.0`. The M18 worker
+protocol, fences, timeout/tree-kill and reviewed-inbox behaviour are unchanged; M21's
+adapters reuse the same live-home fence style and add no worker-protocol change, and the
+board/M22 state file never holds worker output. M18's own milestone version was `0.14.0`; on
+the integrated branch `lin --version` prints `lin 0.18.0`. See
+[`M23-INTEGRATION.md`](M23-INTEGRATION.md).
+
 ---
 
 ## 0. Verdict for Dima
@@ -67,8 +76,9 @@ nodes; or that a reviewed inbox is reviewed automatically.
 | Tests and drill | `internal/worker` (29 test functions / 109 cases incl. subtests; real `lin` + mock binaries built in `TestMain`), `cmd/lin/worker_cli_test.go` (9 test functions / 45 cases incl. subtests), `tools/m18/run-m18-drill.ps1` (109 checks passed, 0 failed). |
 | Docs | This document; `tools/lin/README.md` § M18; `tools/m18/README.md`. |
 
-Version: `lin 0.14.0`. No v4 session journal format change, no node event-log
-change, no new dependency.
+Version at M18: `lin 0.14.0` (now `lin 0.18.0` on `lin/m23-integration`; M18's worker protocol
+is unchanged). No v4 session journal format change, no node event-log change, no new
+dependency.
 
 ---
 

@@ -1,6 +1,10 @@
 # M21 — the adapter factory for Stage 3 ("sleep")
 
-**Status:** prototype on branch `lin/m21-adapters` (from `lin/m18-worker`), tool version `0.15.0`.
+**Status:** prototype on branch `lin/m21-adapters` (from `lin/m18-worker`), tool version `0.15.0`;
+integrated with the M19/M20/M22 board line on `lin/m23-integration` at tool version `0.18.0`
+(see [`M23-INTEGRATION.md`](M23-INTEGRATION.md)). The M21 behaviour, fences, operator gates and
+adapter/manifest schema are unchanged by the integration; only the recorded `toolVersion` is
+`0.18.0` for runs written on the integrated branch.
 **Scope:** a controlled pipeline from curated episodes to a versioned, exam-gated, rollback-able
 LoRA adapter for the line's own model. **Not** automatic weight changes: no agent and no script
 promotes an adapter without an explicit operator act.
@@ -23,7 +27,7 @@ is §11.2.
 
 | Surface | Addition |
 |---|---|
-| CLI | `lin adapters build-dataset`, `train`, `eval`, `promote`, `rollback`, `list` (tool version `0.15.0`). Root usage and exit-code contract follow `lin`: 0 ok, 1 runtime failure or a completed exam FAIL, 2 usage, 3 data/verification, 4 safety refusal. |
+| CLI | `lin adapters build-dataset`, `train`, `eval`, `promote`, `rollback`, `list` (tool version `0.18.0` on `lin/m23-integration`; originally `0.15.0`). Root usage and exit-code contract follow `lin`: 0 ok, 1 runtime failure or a completed exam FAIL, 2 usage, 3 data/verification, 4 safety refusal. |
 | Go package | `internal/adapters`: sanitizer + grouped holdout split, pinned profiles + YAML renderer, plan, local/ssh training, adapter verification (adapter_config, `soup_run.json`, safetensors header/non-zero check), exam parser/checks, eval verdict, immutable store, rollback, fences. No new Go dependency. |
 | Assets | [`tools/m21/profiles.json`](../tools/m21/profiles.json), pinned config templates in [`tools/m21/configs/`](../tools/m21/configs), [`exam/exam.json`](../tools/m21/exam/exam.json) + context files copied from M14 fixtures, demo episode fixtures, remote PowerShell runners, fake Soup runner in `cmd/linm21mock`, M14 oracle responses for offline tests. |
 | Tests | `internal/adapters` 29 test functions / 36 cases incl. subtests; `cmd/lin` adapters CLI 3 test functions; full `go test ./...` green. `gofmt`/`go vet` clean. |
@@ -708,6 +712,12 @@ refusal, fake-Soup training + manifest checks, eval FAIL + refused promotion, ev
 v1/v2, duplicate refusal, rollback + v1 immutability, store index, rollback confirmation refusal,
 live-home store refusal and the sentinel-home snapshot.
 
+On the M23 integration (`lin/m23-integration`) the same offline drill was re-run against the
+integrated binary at `lin 0.18.0`, with two added integration checks (root help advertises both
+the board/M22 and adapters/M21 groups; `lin board --help` works in the same binary):
+**36 checks passed, 0 failed** (34 M21 + 2 M23). The full `go test ./... -count=1` suite, `gofmt`
+and `go vet` are green there too; see [`M23-INTEGRATION.md`](M23-INTEGRATION.md) §6.
+
 ### 10.2 Offline CLI flow
 
 The manual offline flow (fake Soup, temp dirs) produced: dataset 19 rows (14/5), plan 14 steps,
@@ -738,7 +748,8 @@ verdict `75e89ee4…`, exam combined `f5554efa…`.
 - Remote run: `--cleanup-remote`; verified no `soup.exe`/`python.exe` processes remained and the
   GPU returned to 780 MiB idle; `D:\SoupLab\m21\runs` and `eval` are empty; probe scratch files
   removed.
-- No push, no merge; commit on `lin/m21-adapters` only.
+- No push, no merge; commit on `lin/m21-adapters` only (the later M23 integration merged this
+  branch with `lin/m22-indicator` — see [`M23-INTEGRATION.md`](M23-INTEGRATION.md)).
 
 ## 11. Limits and what to run when 48 GB arrives
 
@@ -863,7 +874,8 @@ $lin = 'tools\lin\lin.exe'
 References:
 
 - [`docs/M18-WORKER.md`](M18-WORKER.md) — home/worker boundary and live-home fence style.
-- [`docs/M14-BENCH.md`](../docs/M14-BENCH.md) on `lin/m14-bench` — the full 30-task Brain Parity Benchmark.
+- `docs/M14-BENCH.md` on branch `lin/m14-bench` — the full 30-task Brain Parity Benchmark (not present on this branch).
+- [`docs/M23-INTEGRATION.md`](M23-INTEGRATION.md) — the M21 + M19/M20/M22 integration branch, unified version `0.18.0` and coexistence contract.
 - `D:\Snapshots\soup-lab-REPORT.md` — Soup v0.78.1 lab: resident vs streamed, explicit targets, 8 GB limits, 48 GB recommendations.
 - `D:\Snapshots\m21-evidence\20261216-laptop-smoke\EVIDENCE.md` — the real laptop smoke run and its honest read.
 - [`tools/m21/README.md`](../tools/m21/README.md), [`tools/lin/README.md`](../tools/lin/README.md) § M21.
