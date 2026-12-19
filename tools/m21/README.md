@@ -21,7 +21,7 @@ Full design, memory model, promotion rules, failure modes and 48 GB runbook:
 | `drill/oracle-responses.json` | Scripted responses for the fake Soup runner in offline tests/drills. **Never train on it.** |
 | `remote/remote-train.ps1` | Laptop runner staged by `lin adapters train --worker laptop` |
 | `remote/remote-infer.ps1` | Laptop runner staged by `lin adapters eval --worker laptop` |
-| `run-m21-drill.ps1` | Offline end-to-end drill with the fake Soup runner and a sentinel fake `DSH_HOME` (**34 checks passed, 0 failed**) |
+| `run-m21-drill.ps1` | Offline end-to-end drill with the fake Soup runner and a sentinel fake `DSH_HOME` (**34 checks at M21; 36 on M23/M24** — see the note below) |
 | `.gitignore` | `/work/` — local datasets, runs, eval dirs and stores |
 
 ## Profiles
@@ -141,6 +141,13 @@ work dir on success unless `-KeepWork`):
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\m21\run-m21-drill.ps1
 # M21 drill: 34 checks passed, 0 failed
 ```
+
+On `lin/m23-integration` (`0.18.0`) two integration checks were added (root help advertises both
+the board/M22 and adapters/M21 groups; `lin board --help` works in the same binary) → **36 checks
+passed, 0 failed**. On `lin/m24-adapter-bank` (`0.19.0`) the same drill was re-run with only the
+version expectation changed → **36 checks passed, 0 failed**; the additive M24 adapter-bank drill
+lives in [`tools/m24/`](../m24/README.md) (**56 checks passed, 0 failed**). The M21 assets, exam,
+oracle responses and fake runner are unchanged by M24.
 
 ## Real smoke evidence
 

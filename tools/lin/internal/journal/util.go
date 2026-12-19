@@ -86,7 +86,15 @@ import (
 // safety gates, M21 manifests record the unified tool version, and the M22
 // `self` block stays additive (schemaVersion 1); no v4 journal change (see
 // docs/M23-INTEGRATION.md).
-const Version = "0.18.0"
+// 0.19.0 (M24) adds the adapter bank + deterministic router on top of the M21
+// adapter factory: `lin adapters bank ...` (add/import, list, show, activate,
+// deactivate, route, export, rollback, remove, verify, eval, status) keeps
+// several eval-gated LoRA adapters for one frozen base with immutable artifact
+// bundles, explicit task/session routing, a documented keyword heuristic, an
+// append-only history/decision log and a runtime-config export hook. M21
+// commands and the single-adapter index.json format are unchanged; no v4
+// journal change (see docs/M24-ADAPTER-BANK.md).
+const Version = "0.19.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

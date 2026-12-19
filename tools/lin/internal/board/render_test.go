@@ -46,7 +46,7 @@ func renderFixtureState() *State {
 // (UTC keeps the expected timestamps independent of the test host's timezone).
 func renderFixture() RenderOptions {
 	return RenderOptions{
-		Version:     "0.18.0",
+		Version:     "0.19.0",
 		StatePath:   filepath.Join("home", "board-state.json"),
 		State:       renderFixtureState(),
 		StateExists: true,
@@ -133,7 +133,7 @@ func TestRenderGoldenSideBySide(t *testing.T) {
 		t.Fatalf("side-by-side golden does not put both pane titles on one line:\n%s", rendered)
 	}
 	for _, want := range []string{
-		"lin 0.18.0  ·  board",
+		"lin 0.19.0  ·  board",
 		"brain: remote · deepseek/deepseek-flash · balance: 12.50 USD",
 		"Занят до 14:30 — Работаю. Можешь писать",
 		"Окно для тебя · непрочитано: 1",
@@ -616,7 +616,7 @@ func liveRenderFixture(t *testing.T) RenderOptions {
 		t.Fatalf("ReadLive golden fixture: %v", err)
 	}
 	return RenderOptions{
-		Version:     "0.18.0",
+		Version:     "0.19.0",
 		StatePath:   filepath.Join("home", "board-state.json"),
 		StateExists: true,
 		Now:         liveTestNow(),
@@ -661,7 +661,7 @@ func TestRenderGoldenLive(t *testing.T) {
 		t.Fatalf("live golden does not put both pane titles on one line:\n%s", rendered)
 	}
 	for _, want := range []string{
-		"lin 0.18.0  ·  board  ·  live",
+		"lin 0.19.0  ·  board  ·  live",
 		"brain: remote · deepseek-official/deepseek-flash · balance: unknown",
 		"Занят до 14:30 — Работаю. Можешь писать",
 		"Окно для тебя · непрочитано: 1",
@@ -707,7 +707,7 @@ func TestRenderLiveMissingSession(t *testing.T) {
 	lines := assertFrameShape(t, rendered, 120, 20)
 	_ = lines
 	for _, want := range []string{
-		"lin 0.18.0  ·  board  ·  live",
+		"lin 0.19.0  ·  board  ·  live",
 		"brain: unknown",
 		"Сейчас: —",
 		"Маршрут: unknown",
@@ -863,7 +863,7 @@ func TestRenderLiveFrameShapeAcrossSizes(t *testing.T) {
 				if !strings.Contains(rendered, notesPaneTitle) || !strings.Contains(rendered, minePaneTitle) {
 					t.Fatalf("width=%d height=%d composer=%t lost a pane title:\n%s", width, height, composer, rendered)
 				}
-				if !strings.Contains(rendered, "lin 0.18.0  ·  board  ·  live") {
+				if !strings.Contains(rendered, "lin 0.19.0  ·  board  ·  live") {
 					t.Fatalf("width=%d height=%d lost the live identity:\n%s", width, height, rendered)
 				}
 				last := lines[len(lines)-1]
@@ -927,7 +927,7 @@ func TestRenderGoldenSelf(t *testing.T) {
 	rendered := goldenRender(t, "self_120x24.txt", options)
 	lines := assertFrameShape(t, rendered, 120, 24)
 	for _, want := range []string{
-		"lin 0.18.0  ·  board",
+		"lin 0.19.0  ·  board",
 		"Лин: ясность ●●○○",
 		"нагрузка 62%",
 		"самочувствие degraded",

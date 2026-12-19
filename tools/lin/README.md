@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -15,7 +15,9 @@ tool version `0.17.0`), and the M21 adapter factory on branch `lin/m21-adapters`
 `lin/m18-worker`, developed in parallel; tool version `0.15.0`). Branch `lin/m23-integration`
 (from `lin/m21-adapters`, merging `lin/m22-indicator`) unites the M19/M20/M22 board line and the
 M21 adapter factory at tool version `0.18.0`; see
-[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md):
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md). Branch `lin/m24-adapter-bank`
+(from `lin/m23-integration`) adds the M24 adapter bank + deterministic router on top of the M21
+store at tool version `0.19.0`; see [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -207,6 +209,23 @@ M21 adapter factory at tool version `0.18.0`; see
   network/provider call, no live-home read (state/`--live`/`--metrics` are fenced, exit 4), no
   wake/control, no database. Evidence, rules, ethics/privacy notes and limits:
   [docs/M22-STATE-INDICATOR.md](../../docs/M22-STATE-INDICATOR.md).
+- **M24 — adapter bank + deterministic router (`lin adapters bank`).** Several eval-gated LoRA
+  adapters live in one bank for **one frozen base**; each is an immutable, hash-verified artifact
+  bundle plus an M21 eval verdict. `add`/`import` imports a trained run (eval PASS → candidate,
+  FAIL → rejected with evidence, never activatable); `activate` binds task tags and/or session
+  ids after re-verifying eval/base/artifact hashes; `route` resolves one request to exactly one
+  adapter (or base) by deterministic precedence — per-request `--override` > session binding >
+  explicit `--task` mapping > opt-in documented keyword heuristic (`--heuristic --prompt`) >
+  base fallback (`--strict` refuses fallback); unknown tags fall back to base. `export` returns
+  base + adapter path + the immutable manifest as a worker config hook; `status`/`verify` report
+  integrity; `rollback` restores a previous selection after re-verification; `remove` only
+  drops non-active entries; `eval` re-runs the M21 exam without changing the bank. Legacy M21
+  single-adapter stores load as a read-only view and are materialised on the first bank
+  mutation. One adapter per request; no learned router, no MoLE, no auto-merge, no multi-adapter
+  loading, no serving loader — `export` returns config only. Evidence is fake-Soup offline;
+  design, data model, safety gates, quantization/hash caveats and 48 GB/MoLE next steps:
+  [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md); assets/drill:
+  [`tools/m24/`](../m24/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -255,7 +274,9 @@ and no database (the board does not link C SQLite or touch the M5 SQLite store);
 observation reads journals with the existing `internal/journal` package only, so it adds no
 dependency either. M21's `lin adapters` uses the Go standard library plus the existing
 `internal/{journal,local,adapters}` packages; Soup 0.78.1 is an external, pinned operator tool,
-not a Go dependency, so M21 adds no dependency and no database either. **The module
+not a Go dependency, so M21 adds no dependency and no database either. M24's `lin adapters bank`
+reuses the same packages, JSON files and M21 store; it adds no Go dependency and no database.
+**The module
 does not vendor its dependencies**: the SQLite driver's generated Go
 translation is ~130 MB of sources, which would balloon the repository for no runtime benefit,
 so `go.sum` pins exact hashes instead. A fresh checkout needs one `go mod download` (network)
@@ -282,6 +303,7 @@ lin doctor --home <dir> [--json] [--local-cache <dir>] [--memory-db <path>]
 lin worker run --work <work-dir> [--allow <name=path>]... [--json]
 lin dispatch [options]
 lin adapters <build-dataset|train|eval|promote|rollback|list> [options]
+lin adapters bank <add|import|list|show|activate|deactivate|route|export|rollback|remove|verify|eval|status> [options]
 lin version
 ```
 
@@ -1528,8 +1550,9 @@ M21 is the controlled path from **curated episodes** to a **versioned adapter** 
 It is not automatic weight modification. Full design, memory model, promotion rules, failure
 modes, evidence and 48 GB runbook: [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md).
 Assets, exam and remote runners: [`tools/m21/`](../m21/README.md). Version: originally
-`lin 0.15.0` on `lin/m21-adapters`; the M23 integration unifies it at `lin 0.18.0` (M21 manifests
-record `journal.Version`, so a run written on the integrated branch says `lin 0.18.0`). No new
+`lin 0.15.0` on `lin/m21-adapters`; the M23 integration unifies it at `lin 0.18.0` and M24 bumps it
+to `lin 0.19.0` (M21 manifests record `journal.Version`, so a run written on this branch says
+`lin 0.19.0`; M21 commands/schemas are unchanged). No new
 dependency and no v4 journal change; Soup 0.78.1 is an external, pinned operator tool.
 
 ```powershell
@@ -1606,7 +1629,9 @@ is Windows/PowerShell + BatchMode ssh/scp and rejects spaces in remote paths; th
 merge/export/serving integration or scheduler daemon — `current` is a selection pointer. Agents
 must not run `train --execute`, `promote` or `rollback`; the confirmation flags are an explicit
 operator gate, not a sandbox. See
-[docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md) §11.
+[docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md) §11. M24 builds the multi-adapter
+bank + router on top of this store without changing these M21 commands or schemas; see
+[docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md).
 
 ## M22: "Состояние Лина" — the Lin state social indicator (`lin board self`)
 
@@ -1735,7 +1760,107 @@ Offline verification on the integrated tree: `gofmt -l .` and `go vet ./...` are
 `go test ./... -count=1` is green for every non-empty package, `internal/board` is at 90.8%
 statement coverage (93 top-level functions), `internal/adapters` at 76.0% (29 functions), and the
 M21 offline drill passes **36 checks** (34 M21 + 2 M23 integration checks). Exact timings are in
-[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md) §3 and §6.
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md) §3 and §6. M24 (`lin/m24-adapter-bank`,
+from this branch) is additive at `0.19.0` and leaves M23's board/self and M21 factory semantics
+unchanged; see the next section and [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md).
+
+## M24: adapter bank + deterministic router (`lin adapters bank`)
+
+`lin/m24-adapter-bank` starts from `lin/m23-integration` (`6661c459`) at tool version **`0.19.0`**.
+It keeps M21's single-adapter factory, index, version directories and commands unchanged and adds
+an additive bank + router layer in the same store: `adapter-bank.json`, `bank/<id>/` immutable
+bundles, `bank-history.jsonl`, `route-log.jsonl` and a transient `bank.lock`. Full design, data
+model, safety gates, hash/quantization caveats, limits and next steps:
+[docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md); assets and drill:
+[`tools/m24/`](../m24/README.md).
+
+Why a bank: the line can hold several eval-gated LoRA skills (self/identity, code, medical, a
+domain) for one **frozen base** without training one blurred "everything" adapter, without
+touching the base, and with per-adapter audit/rollback. It is **not** true MoE expert insertion
+(no expert layers/gates inside the model), not full text parity, and not a learned router: the
+base stays frozen; adapters carry style/skills; facts stay in the journal/memory/notes; one
+adapter (or base) is selected per request; no merge/stacking.
+
+```powershell
+$lin = 'tools\lin\lin.exe'
+$store = 'D:\Linhome\adapters'      # explicit store outside live homes
+
+# 1. import trained M21 runs + eval verdicts (operator: --operator + --confirm)
+#    PASS -> candidate; FAIL -> rejected (auditable evidence, never activatable)
+& $lin adapters bank add --store $store --run <run> --eval <eval> `
+  --id self-v1 --name "Self skills" --domain self --operator dima --confirm
+
+# 2. inspect / verify / status
+& $lin adapters bank list --store $store [--json]
+& $lin adapters bank show self-v1 --store $store [--json]
+& $lin adapters bank verify --store $store [--json]      # exit 0 verified, 3 problems
+& $lin adapters bank status --store $store [--json]      # integration hook + integrity
+
+# 3. activate and bind task tags / session ids (operator only; --replace moves a binding)
+& $lin adapters bank activate self-v1 --store $store --task self [--session <id>] `
+  [--replace] --operator dima --confirm
+& $lin adapters bank deactivate self-v1 --store $store [--task self] [--session <id>] `
+  --operator dima --confirm
+
+# 4. route one request and export the future-worker config
+& $lin adapters bank route --store $store --task self [--json]
+& $lin adapters bank route --store $store --heuristic --prompt "Fix the Golang compile error" [--strict]
+& $lin adapters bank export --store $store --task self --json   # base + path + manifest
+
+# 5. re-run the M21 exam on a bank adapter (never mutates the bank)
+& $lin adapters bank eval --store $store --id self-v1 --out <new-eval-dir> --soup-bin <soup>
+
+# 6. rollback selection / remove non-active entries (operator only)
+& $lin adapters bank rollback --store $store --operator dima --confirm [--to <seq>]
+& $lin adapters bank remove self-v1 --store $store --operator dima --confirm
+```
+
+Rules that matter:
+
+- **One adapter per request.** Precedence: per-request `--override <id|base>` > `--session <id>`
+  binding > explicit `--task <tag>` mapping > opt-in `--heuristic --prompt` (keyword table →
+  task tag → mapping) > base fallback. Unknown task tags, ambiguous/unmatched heuristics and
+  no selector fall back to **base**; `--strict` turns any fallback into a refusal (only
+  `--override base` may select base under `--strict`). The heuristic only proposes a task tag
+  and never selects an adapter without an explicit mapping; prompt text is never logged (only
+  its SHA-256/length and matched keywords). No LLM router, no router training, no auto-merge.
+- **Eval gate per adapter.** `add` refuses stale/mismatched/tampered evidence and base
+  mismatches; PASS → candidate, FAIL → rejected (rejected cannot be activated or overridden;
+  a fresh `bank eval` PASS does not un-reject — re-import). `activate` and `route`/`export`
+  re-verify the eval PASS binding, frozen base pin, adapter/run/eval hashes and provenance.
+- **Frozen base + provenance.** The first `add` pins base model + revision + derived
+  fingerprint; a second base or an adapter whose `soup_run`/`adapter_config`/run/verdict disagree
+  is refused. No base weights are downloaded/hashed; `base.hash` is the pinned revision, not a
+  weight hash. Hash equality is integrity/provenance only, not behavioural equality (§6.4 of the
+  design doc); 4-bit is the trained profile, 2-bit is untested and must be re-evaluated as a
+  separate base configuration.
+- **Rollback/remove.** `rollback` restores the last selection (or `--to <seq>`) after
+  re-verifying every adapter it would activate; twice toggles; artifacts are never rewritten.
+  `remove` only accepts non-active entries (`candidate`/`archived`/`rejected`), re-verifies
+  first, deletes only bank-owned bundles and never an M21 version directory.
+- **Additive / legacy.** M21 `index.json`/versions/commands are unchanged and independent once
+  the bank is materialised. A legacy M21 store (no `adapter-bank.json`) loads as a read-only
+  view: `current` → active, older versions → archived, one frozen base (mixed-base stores are
+  refused); the first bank mutation writes `adapter-bank.json` + a `migrate` baseline history
+  event. `lin adapters list` still reads only the M21 index.
+- **No live wiring.** Nothing loads/merges adapters or edits a live route; `export` returns
+  config only (base + adapter path + manifest + evidence paths), `status`/`verify` report
+  integrity. The board/self/TUI and `lin chat` are untouched; no provider/network call.
+- **Operator gates and fences.** `add`/`activate`/`deactivate`/`rollback`/`remove` require
+  `--operator` + `--confirm`; `route`/`export`/`list`/`show`/`verify`/`status`/`eval` are
+  read-only wrt the bank. All store/run/eval/artifact paths are fenced against live homes and
+  symlinked bank files. `--confirm` is an explicit-act barrier, not a sandbox.
+- **Concurrency.** Mutations take `<store>/bank.lock` (`O_EXCL`, 5 s wait, 10 min stale
+  takeover), reload/validate under the lock, publish artifacts write-once, write the registry
+  atomically, then append history. `route`/`export` read atomically and append to the route log.
+  Single-host best-effort lock, not a distributed lock.
+
+Not implemented (see the design doc §10–§11): learned router, MoLE/gated experts, auto-merge,
+multi-adapter loading, real 48 GB/7B training, real serving loader/reload, quantization-aware
+base pin, interference matrix, board display, signed/synced stores. Evidence is fake-Soup
+offline only: `internal/adapters` 46 test functions / 65 cases (76.6% coverage), `cmd/lin` 7
+adapters CLI functions (3 M21 + 4 M24), M24 offline drill **56 checks passed, 0 failed**, M21
+drill re-run on `0.19.0` **36 checks passed, 0 failed**, full `go test ./...` green.
 
 ## What is not implemented yet
 
@@ -1798,7 +1923,15 @@ integration, and only the operator trains/promotes/rolls back — evidence, fail
 limits in [docs/M21-ADAPTER-FACTORY.md](../../docs/M21-ADAPTER-FACTORY.md). M23
 (`lin/m23-integration`) merges M21 with the M19/M20/M22 board line at version `0.18.0`; both
 command groups work on one branch and neither writes the other's state — integration notes in
-[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md). Still
+[docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md). M24 adds the adapter bank + deterministic
+router (`lin adapters bank add|import|list|show|activate|deactivate|route|export|rollback|remove|verify|eval|status`)
+on branch `lin/m24-adapter-bank` at version `0.19.0` — several eval-gated LoRA adapters for one
+frozen base, explicit task/session/per-request routing + an opt-in keyword heuristic, immutable
+artifact bundles, selection rollback, a runtime-config export hook and legacy M21 store
+migration; it does not implement a learned router, MoLE, auto-merge, multi-adapter loading, a
+serving loader, real 48 GB training or board display, and the evidence is fake-Soup offline —
+design, gates, hash/quantization caveats, limits and next steps in
+[docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md). Still
 open: interactive approvals (and a permission-policy switcher), mouse support,
 images/attachments and Markdown rendering, `/fork` branching, background
 jobs/schedules/subagents (a continuable subagent/job engine, catalog and supervision are still
@@ -2025,6 +2158,12 @@ powershell -File ..\m21\run-m21-drill.ps1          # offline drill with the fake
 go test ./... -count=1
 go test ./internal/board -run TestRenderGolden -count=1
 go test ./cmd/lin -run 'TestBoardHelpAndRootUsage|TestAdaptersCLIHelpAndUsage|TestWorkerCLIHelpAndVersion' -v
+
+# M24: adapter bank + deterministic router (offline; fake Soup runner built in TestMain; no training/GPU/network)
+go test ./internal/adapters -run 'TestBank' -v            # 17 functions / 29 cases incl. 13 heuristic subtests
+go test ./cmd/lin -run 'TestAdaptersBank' -v              # 4 bank CLI functions (help golden, end-to-end, fences/gates)
+go test ./internal/adapters -cover -count=1               # 76.6% statements (46 functions / 65 cases in the package)
+powershell -File ..\m24\run-m24-drill.ps1                 # offline drill with the fake Soup runner (56 checks)
 ```
 
 Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/httptest`):
@@ -2157,6 +2296,22 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   version assertions and all eight board goldens); root help/usage lists both `lin board ...`
   (with M22) and `lin adapters ...` (with M21), and each command group's tests assert the other
   group is still advertised; the full `go test ./...` suite runs both feature sets on one binary.
+- **M24 adapter bank + router (`internal/adapters/bank*_test.go`, `cmd/lin/adapters_bank*_test.go`,
+  `tools/m24/`):** run/eval evidence binding and add gate (stale/wrong-eval/tampered adapter/base
+  mismatch/duplicate/base-pin refusal, no side effects); PASS→candidate / FAIL→rejected and
+  rejected-not-activatable; artifact/base/run-manifest/verdict/registry tamper checks; router
+  precedence (override > session > task > heuristic > fallback), unknown-tag base fallback,
+  `--strict`, heuristic self/code/medical/ambiguous/no-match, known-tag-without-mapping,
+  route-log content (no prompt text), export adapter/base/tamper/no-log; rollback toggle and
+  `--to`, target tamper and hand-edited-selection refusal; legacy M21 migration (read-only view,
+  materialisation, M21 index/version immutability, M21 rollback independence, legacy remove
+  leaves version dir, mixed-base refusal); 4-way concurrent add, same-id race, held/stale lock;
+  sentinel live-home fences for every bank command; `bank eval` fresh PASS/FAIL without bank
+  mutation; CLI help golden + full fake-Soup end-to-end JSON/human contracts and M21 list
+  independence. New: 17 functions / 29 cases in `internal/adapters` (package total 46 / 65,
+  76.6% statements), 4 CLI functions; M24 offline drill **56 checks passed, 0 failed**; M21 drill
+  re-run at `0.19.0` **36 checks passed, 0 failed**. All fake-Soup; no GPU, network, provider
+  call, real adapter or live home.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -2167,7 +2322,8 @@ root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\session
 ```text
 tools/lin/
   cmd/lin/                     CLI: journal, chat, tui, board/board self, compact, local, doctor,
-                               node, worker/dispatch, adapters commands, exit codes, reports
+                               node, worker/dispatch, adapters + adapters bank commands, exit
+                               codes, reports
   cmd/linmock/                 offline loopback Messages endpoint for drills (dev helper;
                                scripts: tool-then-text, memory-then-text, text-only)
   cmd/linworkermock/           M18 mock worker / allowlisted harness / offline fake dsh (dev helper)
@@ -2210,7 +2366,10 @@ tools/lin/
                                outbox validation, dispatch timeout/tree kill, reviewed-inbox adoption
   internal/adapters/           M21 adapter factory: dataset sanitize/split, pinned profiles + plan,
                                local/ssh training + adapter verification, exam/eval verdict,
-                               immutable adapter store + rollback, live-home fences
+                               immutable adapter store + rollback, live-home fences + M24 adapter
+                               bank/router (registry, immutable bundles, eval/base/hash gates,
+                               explicit/keyword routing, route log, export, selection rollback,
+                               legacy M21 store migration, mutation lock)
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```

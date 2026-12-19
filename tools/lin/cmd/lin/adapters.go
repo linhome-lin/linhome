@@ -10,10 +10,15 @@ import (
 	"github.com/linhome/lin/internal/adapters"
 )
 
-const adaptersUsage = `lin adapters — M21 adapter factory for Stage 3 ("sleep")
+const adaptersUsage = `lin adapters — M21 adapter factory for Stage 3 ("sleep") + M24 adapter bank/router
 
 Curated episodes -> sanitized dataset -> pinned Soup QLoRA run -> exam verdict
 -> immutable adapter store with rollback.
+
+The M24 adapter bank (lin adapters bank ...) is an additive layer on the same
+store: several eval-gated adapters for one frozen base, explicit task/session
+routing, rollback and a runtime export hook. M21 commands and their single-
+adapter index.json semantics are unchanged.
 
 commands:
   build-dataset   explicit JSONL/Markdown episode sources -> train/val/sft JSONL + manifest
@@ -22,12 +27,15 @@ commands:
   promote         copy a PASS-verified adapter into adapters/YYYYMMDD-HHMM/ (operator only)
   rollback        select the previous (or --to) version as current (operator only)
   list            show the store index, current and previous versions
+  bank            M24 adapter bank + router (add|import|list|show|activate|deactivate|
+                  route|export|rollback|remove|verify|eval|status)
 
 Rules:
   * agents may prepare episodes, build datasets, print plans and read evidence;
   * only the operator runs train --execute, promote and rollback (explicit --confirm);
   * the laptop worker additionally needs --confirm-remote;
-  * nothing here writes a live Linhome home or live model weights.
+  * nothing here writes a live Linhome home or live model weights;
+  * bank mutations (add/activate/deactivate/rollback/remove) are operator-gated too.
 
 exit codes: 0 ok, 1 runtime failure or completed exam FAIL (verdict written),
             2 usage/invalid input, 3 data/verification failure, 4 safety refusal
@@ -188,6 +196,8 @@ func runAdapters(args []string, stdout, stderr io.Writer) int {
 		return runAdaptersRollback(args[1:], stdout, stderr)
 	case "list", "status":
 		return runAdaptersList(args[1:], stdout, stderr)
+	case "bank":
+		return runAdaptersBank(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "lin adapters: unknown command %q\n\n%s", args[0], adaptersUsage)
 		return exitUsage

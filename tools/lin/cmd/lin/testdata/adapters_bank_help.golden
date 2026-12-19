@@ -1,0 +1,31 @@
+lin adapters bank — M24 adapter bank + deterministic router (additive on the M21 store)
+
+The bank keeps several eval-gated LoRA adapters for one frozen base, an
+immutable artifact bundle per adapter, an explicit task/session routing table
+and append-only history/decision logs. One adapter (or base) is selected per
+request; nothing is merged into base weights and no live home is touched.
+
+commands:
+  add | import    import a trained M21 run + eval verdict (PASS -> candidate, FAIL -> rejected)
+  list            list bank adapters with derived task/session bindings
+  show            show one adapter entry (paths, hashes, eval, provenance)
+  activate        activate an adapter and bind task tags and/or session ids
+  deactivate      remove bindings and/or archive an active adapter
+  route           resolve one request to one adapter or base (and log why)
+  export          resolve one request and print base + adapter path + manifest
+  rollback        restore a previous selection from history after re-verification
+  remove          remove a non-active adapter from the registry
+  verify          read-only integrity check: eval gate, base pin, artifacts, history
+  eval            re-run the M21 exam on a bank adapter without changing the bank
+  status          bank summary + integrity check (integration hook)
+
+rules:
+  * add/activate/deactivate/rollback/remove are operator commands: --operator <name> --confirm;
+  * route/export/list/show/verify/status/eval are read-only (eval writes only a new eval dir);
+  * an adapter must be eval PASS, base-matched and hash-verified to be activated or routed;
+  * unknown task tags fall back to base unless --strict; one adapter per request; no auto-merge;
+  * legacy M21 stores (index.json without adapter-bank.json) load as a read-only view and
+    are materialised into adapter-bank.json on the first bank mutation.
+
+exit codes match lin: 0 ok (eval: PASS), 1 runtime failure or a completed eval FAIL,
+2 usage/invalid input, 3 data/verification failure, 4 safety refusal

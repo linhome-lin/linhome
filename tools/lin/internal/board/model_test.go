@@ -24,7 +24,7 @@ func newBoardModel(t *testing.T, statePath string, now *time.Time) *Model {
 	t.Helper()
 	model := NewModel(Options{
 		StatePath:       statePath,
-		Version:         "0.18.0",
+		Version:         "0.19.0",
 		Now:             func() time.Time { return *now },
 		Loc:             time.UTC,
 		RefreshInterval: time.Hour,
@@ -527,7 +527,7 @@ func TestModelTickRecoversFromStateError(t *testing.T) {
 func TestModelViewChrome(t *testing.T) {
 	now := modelClock()
 	statePath := filepath.Join(t.TempDir(), "board-state.json")
-	model := NewModel(Options{StatePath: statePath, Version: "0.18.0", Now: func() time.Time { return now }, Loc: time.UTC, RefreshInterval: time.Hour})
+	model := NewModel(Options{StatePath: statePath, Version: "0.19.0", Now: func() time.Time { return now }, Loc: time.UTC, RefreshInterval: time.Hour})
 	model.Init()
 	if view := model.View(); view.AltScreen != true || view.WindowTitle != "lin board" {
 		t.Fatalf("program chrome = altScreen=%t title=%q", view.AltScreen, view.WindowTitle)
@@ -540,7 +540,7 @@ func TestModelViewChrome(t *testing.T) {
 	if view.AltScreen != true || view.WindowTitle != "lin board" {
 		t.Fatalf("ready chrome = altScreen=%t title=%q", view.AltScreen, view.WindowTitle)
 	}
-	if !strings.Contains(view.Content, "lin 0.18.0  ·  board") {
+	if !strings.Contains(view.Content, "lin 0.19.0  ·  board") {
 		t.Fatalf("ready view:\n%s", view.Content)
 	}
 }
@@ -557,7 +557,7 @@ func TestProgramComposerAndQuit(t *testing.T) {
 
 	model := NewModel(Options{
 		StatePath:       statePath,
-		Version:         "0.18.0",
+		Version:         "0.19.0",
 		RefreshInterval: 50 * time.Millisecond,
 	})
 	program := tea.NewProgram(model,
@@ -617,7 +617,7 @@ func TestProgramComposerAndQuit(t *testing.T) {
 		t.Fatalf("program run: %v", runErr)
 	}
 	frame := final.View().Content
-	for _, want := range []string{"привет из TUI", "●", "Dima", "Окно для тебя · непрочитано: 1", "lin 0.18.0  ·  board"} {
+	for _, want := range []string{"привет из TUI", "●", "Dima", "Окно для тебя · непрочитано: 1", "lin 0.19.0  ·  board"} {
 		if !strings.Contains(frame, want) {
 			t.Fatalf("final frame missing %q:\n%s", want, frame)
 		}
@@ -636,7 +636,7 @@ func newLiveBoardModel(t *testing.T, statePath, home, sessionID string, now *tim
 	t.Helper()
 	model := NewModel(Options{
 		StatePath:       statePath,
-		Version:         "0.18.0",
+		Version:         "0.19.0",
 		Live:            true,
 		LiveHome:        home,
 		LiveSessionID:   sessionID,
@@ -689,7 +689,7 @@ func TestModelLiveShowsJournalFactsAndPollsOnTick(t *testing.T) {
 	runLiveCmd(t, model)
 	view := boardView(model)
 	for _, want := range []string{
-		"lin 0.18.0  ·  board  ·  live",
+		"lin 0.19.0  ·  board  ·  live",
 		"brain: remote · deepseek-official/deepseek-flash · balance: unknown",
 		"Проверь live-режим",
 		"Сейчас: M20 live board",
@@ -810,7 +810,7 @@ func TestModelLiveTornTailAndMissingSession(t *testing.T) {
 	runLiveCmd(t, model)
 	view := boardView(model)
 	for _, want := range []string{
-		"lin 0.18.0  ·  board  ·  live",
+		"lin 0.19.0  ·  board  ·  live",
 		"Сессия: —",
 		"Активность: —",
 		"Статус: unknown",
@@ -937,7 +937,7 @@ func TestProgramLiveRefreshAndQuit(t *testing.T) {
 
 	model := NewModel(Options{
 		StatePath:       statePath,
-		Version:         "0.18.0",
+		Version:         "0.19.0",
 		Live:            true,
 		LiveHome:        home,
 		RefreshInterval: 50 * time.Millisecond,
@@ -972,7 +972,7 @@ func TestProgramLiveRefreshAndQuit(t *testing.T) {
 	}
 	frame := final.View().Content
 	for _, want := range []string{
-		"lin 0.18.0  ·  board  ·  live",
+		"lin 0.19.0  ·  board  ·  live",
 		"Проверь live-режим",
 		"Сессия: M20 live board",
 		"Статус: working · turn 2 · step 3 · tool read",

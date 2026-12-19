@@ -148,7 +148,7 @@ func TestAdaptersCLIHelpAndUsage(t *testing.T) {
 		}
 	}
 	code, stdout, _ = runCLI(t, "version")
-	if code != exitOK || !strings.Contains(stdout, "lin 0.18.0") {
+	if code != exitOK || !strings.Contains(stdout, "lin 0.19.0") {
 		t.Fatalf("version: code=%d stdout=%q", code, stdout)
 	}
 	code, _, stderr = runCLI(t)

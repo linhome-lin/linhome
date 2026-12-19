@@ -8,6 +8,17 @@
 **Nothing here is deployed or pushed; the main clone stays on `lin/minimal-home` and the live
 DSH home/server (`C:\Linhome`) was not touched.**
 
+**M24 note:** branch `lin/m24-adapter-bank` (from this branch at `6661c459`) keeps every M23
+behaviour, board/self rule and M21 command unchanged and adds the M24 adapter bank +
+deterministic router at tool version `0.19.0` (shared changes are the version bump/identity
+lines, an extra root-usage line for the bank, and version assertions/goldens; M23's board/self
+behaviour is unchanged and its history below is kept as written). M24's additive files
+(`adapter-bank.json`, `bank/<id>/`, `bank-history.jsonl`, `route-log.jsonl`,
+`lin adapters bank ...`) are ignored by M21/M23 commands. See
+[`M24-ADAPTER-BANK.md`](M24-ADAPTER-BANK.md) and [`tools/lin/README.md`](../tools/lin/README.md);
+the M21 drill re-run on `0.19.0` still passes **36 checks** and the new M24 drill passes **56
+checks**.
+
 **Safety record.** No provider spend, no credential read, no real laptop/GPU training, no
 `train --execute`, `promote` or `rollback` against real artifacts, and no push. All Go tests use
 temp dirs and the offline fake Soup runner; the M21 offline drill uses a sentinel fake `DSH_HOME`

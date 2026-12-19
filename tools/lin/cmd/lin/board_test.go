@@ -69,7 +69,7 @@ func TestBoardHelpAndRootUsage(t *testing.T) {
 		t.Fatalf("root help: code=%d\n%s", code, helpOut.String())
 	}
 	code = runWithInput([]string{"version"}, strings.NewReader(""), &versionOut, &versionErr)
-	if code != exitOK || strings.TrimSpace(versionOut.String()) != "lin 0.18.0" {
+	if code != exitOK || strings.TrimSpace(versionOut.String()) != "lin 0.19.0" {
 		t.Fatalf("version: code=%d stdout=%q", code, versionOut.String())
 	}
 
