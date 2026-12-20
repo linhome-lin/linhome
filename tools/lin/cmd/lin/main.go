@@ -24,7 +24,7 @@ const (
 	exitRefusal      = 4
 )
 
-const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15/M17 distributed line, M18 home/worker boundary, M19/M20 line board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router)
+const rootUsage = `lin ` + journal.Version + ` — minimal Linhome harness (M0 journal tooling, M1 workshop chat, M7 terminal UI, local runtime, M5 memory, M13 migration doctor, M15/M17 distributed line, M18 home/worker boundary, M19/M20 line board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router, M25 portable home)
 
 usage:
   lin journal inspect <file> [--json] [--encoding zstd|none]
@@ -43,6 +43,7 @@ usage:
   lin dispatch [options]     run one bounded task in an untrusted worker process
   lin adapters <build-dataset|train|eval|promote|rollback|list> [options]
   lin adapters bank <add|import|list|show|activate|deactivate|route|export|rollback|remove|verify|eval|status> [options]
+  lin home <export|verify|import|continuity|status> [options]
   lin version
 
 exit codes: 0 ok, 1 runtime failure, 2 usage/invalid input,
@@ -152,6 +153,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		return runDispatch(args[1:], stdout, stderr)
 	case "adapters":
 		return runAdapters(args[1:], stdout, stderr)
+	case "home":
+		return runHome(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "lin: unknown command %q\n\n%s", args[0], rootUsage)
 		return exitUsage

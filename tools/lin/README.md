@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router, M25 portable home)
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -17,7 +17,9 @@ tool version `0.17.0`), and the M21 adapter factory on branch `lin/m21-adapters`
 M21 adapter factory at tool version `0.18.0`; see
 [docs/M23-INTEGRATION.md](../../docs/M23-INTEGRATION.md). Branch `lin/m24-adapter-bank`
 (from `lin/m23-integration`) adds the M24 adapter bank + deterministic router on top of the M21
-store at tool version `0.19.0`; see [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md):
+store at tool version `0.19.0`; see [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md).
+Branch `lin/m25-portable-home` (from `lin/m24-adapter-bank`) adds the M25 portable home at tool
+version `0.20.0`; see [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md):
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -226,6 +228,26 @@ store at tool version `0.19.0`; see [docs/M24-ADAPTER-BANK.md](../../docs/M24-AD
   design, data model, safety gates, quantization/hash caveats and 48 GB/MoLE next steps:
   [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md); assets/drill:
   [`tools/m24/`](../m24/README.md).
+- **M25 — portable home (`lin home export|verify|import|continuity|status`).** A safe, data-only
+  bundle of the line's durable state: v4 journals, a consistent living-memory snapshot,
+  `board-state.json`, identity anchors (`AGENTS.md`, optional `LIN-ANCHORS*`/`PLAN.md`/`README.md`),
+  optional `line.json`, adapter-bank registry/pins/evidence (no weights) and an optional book list.
+  `export` is read-only on the source and writes `manifest.json` + `manifest.sha256` + `home/`
+  (every file hashed/sized; live sources need `--allow-live-source --operator --confirm`);
+  `verify` validates layout/schema/hashes/recomputed counts/anchors/journals/memory/board/adapter
+  pins/books and refuses secrets, medical/credential names, weight bytes and unsafe paths; `import`
+  verifies, stages, re-hashes, swaps atomically on the target volume, backs up a `--replace`
+  target, writes `.linhome-import.json` and rolls back on post-swap failure; `continuity check`
+  compares a home/bundle with a target and reports PASS/DIFF for line, anchors, board self,
+  journals, memory logical digest, adapter pins/selection and books — **data continuity only**,
+  never subjective continuity. `/` D11 no-copies rule: stop the old node, export/verify, install on
+  the empty target, verify continuity, and only then start exactly one live line; the old node
+  stays cold. Secrets, credentials, tokens, DPAPI material, medical files, weights, profiles,
+  snapshots, workspace, attachments, schedules and session caches are never exported;
+  `D:\Snapshots\father` is never touched. No model/provider/network call; no live write. Evidence:
+  offline tests + M25 drill **79 checks passed, 0 failed**; design, bundle schema, fences, runbook,
+  rollback, limits and next steps: [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md);
+  assets/drill: [`tools/m25/`](../m25/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -276,6 +298,8 @@ dependency either. M21's `lin adapters` uses the Go standard library plus the ex
 `internal/{journal,local,adapters}` packages; Soup 0.78.1 is an external, pinned operator tool,
 not a Go dependency, so M21 adds no dependency and no database either. M24's `lin adapters bank`
 reuses the same packages, JSON files and M21 store; it adds no Go dependency and no database.
+M25's `lin home` reuses `internal/journal` and the existing pure-Go SQLite driver for the memory
+snapshot; it adds no new dependency, no network client and no database of its own.
 **The module
 does not vendor its dependencies**: the SQLite driver's generated Go
 translation is ~130 MB of sources, which would balloon the repository for no runtime benefit,
@@ -304,6 +328,7 @@ lin worker run --work <work-dir> [--allow <name=path>]... [--json]
 lin dispatch [options]
 lin adapters <build-dataset|train|eval|promote|rollback|list> [options]
 lin adapters bank <add|import|list|show|activate|deactivate|route|export|rollback|remove|verify|eval|status> [options]
+lin home <export|verify|import|continuity|status> [options]
 lin version
 ```
 
@@ -1861,6 +1886,124 @@ base pin, interference matrix, board display, signed/synced stores. Evidence is 
 offline only: `internal/adapters` 46 test functions / 65 cases (76.6% coverage), `cmd/lin` 7
 adapters CLI functions (3 M21 + 4 M24), M24 offline drill **56 checks passed, 0 failed**, M21
 drill re-run on `0.19.0` **36 checks passed, 0 failed**, full `go test ./...` green.
+Re-run on `0.20.0` (M25): M24 drill **56 checks passed, 0 failed**, M21 drill **36 checks
+passed, 0 failed**. M25 (`lin home ...`) transports the bank's registry/pins/evidence as
+data-only bundle pins (no weight bytes); see [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md).
+
+## M25: portable home (`lin home`)
+
+`lin/m25-portable-home` starts from `lin/m24-adapter-bank` (`91efbafd`) at tool version
+**`0.20.0`**. M25 adds a data-only portable home and continuity drill:
+`lin home export|verify|import|continuity|status`. Full design, bundle/manifest schema,
+export allowlist and exclusions, fence matrix, D11 no-copies runbook, rollback, limits and
+evidence: [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md); assets and drill:
+[`tools/m25/`](../m25/README.md).
+
+Why: Dima's rule is **no copies; migration = continuation, not cloning**. M25 turns that into a
+checkable procedure: stop the old node (cold) → export the home read-only → verify the bundle →
+install it on a new/empty target (backup + rollback if replacing) → verify **data** continuity →
+only then start exactly one live line on the target. The old node stays cold; the bundle is an
+artifact, not a live home or a clone; no command here starts an agent, model, server or provider.
+
+```powershell
+$lin = 'tools\lin\lin.exe'
+
+# 1. export (source is read-only; staged home, or a cold live home with the explicit gate)
+& $lin home export --home D:\Linhome-stage\home --out D:\Linhome-stage\bundle `
+  --operator dima [--memory-db <store>] [--adapters <store>] [--include-weights-metadata]
+#    cold live home: add --allow-live-source --operator dima --confirm (still read-only)
+
+# 2. verify (PASS/FAIL; manifest, hashes, counts, pins, secrets, weight exclusion)
+& $lin home verify D:\Linhome-stage\bundle [--json]
+
+# 3. install on a new/empty target (gate: --operator + --confirm; preview with --dry-run)
+& $lin home import --in D:\Linhome-stage\bundle --target D:\Linhome-next\home `
+  --operator dima --confirm [--dry-run]
+#    replacing a non-empty target: add --replace (backed up to <target>.pre-import-<UTC>)
+
+# 4. data continuity before starting anything (PASS/DIFF; DIFF exits 3)
+& $lin home continuity check --bundle D:\Linhome-stage\bundle --after D:\Linhome-next\home `
+  [--json]
+& $lin home continuity check --before D:\Linhome-stage\home --after D:\Linhome-next\home
+
+# 5. read-only inventory of a home
+& $lin home status --home D:\Linhome-next\home [--json]
+```
+
+What travels: `line.json` (or a derived id), `AGENTS.md` + optional `LIN-ANCHORS*`/`PLAN.md`/
+`README.md`, every v4 journal under `sessions/`, a consistent single-file `memory.sqlite3`
+snapshot, `board-state.json` (including the M22 `self` block as identity key `board.self`),
+adapter-bank registry/history/route-log + artifact manifests/evidence (base pin, eval/run
+evidence, config; **no weight bytes**; `--include-weights-metadata` adds
+`adapters/weights-pointer.json` with paths/sizes/SHA-256), and an optional book list
+(`BOOKS.*`, `books.json`/yaml, text/index files under `books/`). What never travels:
+credentials/secrets/tokens/DPAPI material, medical files, weight bytes, DSH
+profiles/plugins/`node_modules`, recovery `snapshots/`, `workspace/`, `attachments/`, schedule/
+workspace registries, session locks/caches, and anything outside the allowlist.
+`D:\Snapshots\father` is never read, written or compared under any flag.
+
+Rules that matter:
+
+- **Read-only source.** `export` never writes the source: no lock/lease, no journal append, no
+  memory write, no mkdir/temp file inside it; the memory snapshot copies raw main+`-wal`+`-shm`
+  to a temp dir outside every fence and runs `VACUUM INTO` on the copy. A torn journal or a
+  mid-write memory store is refused, not silently accepted. Tests/drill assert the source tree
+  is byte-identical after export/continuity.
+- **Fences and gates.** Source homes overlapping `DSH_HOME`/`~/.dsh`/`C:\Linhome\home`/
+  `C:\Linhome` are refused unless `--allow-live-source --operator <name> --confirm` (read-only);
+  `--allow-live-source` alone is refused and is not accepted by `import`. Import targets and
+  bundles are always refused in live homes or `D:\Snapshots\father`; a target may not equal the
+  source home, overlap the bundle, be a volume root, a symlink, a file, or be non-empty without
+  `--replace`. Import requires `--operator` + `--confirm` unless `--dry-run`.
+- **Verify is thorough.** Layout (only `manifest.json`, `manifest.sha256`, `home/`), manifest
+  checksum, strict schema/known kinds/sorted safe paths, every size/SHA-256, recomputed counts,
+  anchors + derived line identity, v4 journal summaries, memory `integrity_check`/counts/logical
+  digest, board summary + self, adapter base pin/entries/selection/registry hash/evidence,
+  optional book list, no weight bytes, optional pointer consistency, and secret-like names/
+  patterns (zstd journals decoded and scanned frame by frame; findings name path+rule only,
+  never the value). Any finding fails (exit 3).
+- **Import atomicity / backup / rollback.** Verify first; stage every file and re-hash; re-hash
+  the staged tree; rename the previous target aside (never delete first); rename the staging
+  tree into place (same volume); re-verify; write `<target>/.linhome-import.json`; on any
+  post-swap failure remove the new tree and restore the previous target (a replaced target is
+  byte-identical again). `--replace` backups (`<target>.pre-import-<UTC>`) are kept on success
+  and removed on rollback; they are never auto-pruned.
+- **Locks.** Sibling `.<out>.linhome-export.lock` / `.<target>.linhome-import.lock`
+  (`O_CREATE|O_EXCL`, 2 s wait, 10 min stale takeover, removed on exit); concurrent imports to
+  one target yield exactly one success; `--replace` is re-checked under the lock.
+- **Continuity is data-only.** Compares line id/name/createdAt, AGENTS + LIN-ANCHORS*/PLAN/
+  README, `board.self` + board state, every journal path/size/SHA-256/events, memory logical
+  content digest + counts (SQLite layout/WAL-independent), adapter base pin/entries/selection
+  and the book list. Reports `scope: data-only (not subjective continuity)` and
+  `identityAnchors` (`agentsPresent`, `linAnchorsPresent`, `boardSelfPresent`, `keys`,
+  `allPreserved`); `PASS` or `DIFF` (exit 3), with `diffs` naming each mismatch.
+- **Weights are not transferred.** Registry, pins, evidence and weight hashes/pointers only.
+  An imported adapter store is manifest-only: `lin adapters bank list` reads it, but weights
+  must be re-fetched/re-attached and hash-verified before routing; M24 `bank verify` reports the
+  missing weight artifact until then.
+- **No model/provider/network/live wiring.** `internal/portable` imports only the standard
+  library, `internal/journal` and the pure-Go SQLite driver (a test forbids `net/http`, gateway,
+  chat, tools, local, adapters, LLM, TUI and worker imports). Import starts no server/agent/
+  model. No v4 journal, memory schema, board state, adapter registry or M1–M24 contract changed.
+- **Secret/medical limits.** Secret scanning is pattern-based (keys/tokens/private-key blocks/
+  bearer/named assignments) on names and decoded/plain content; encrypted/compressed blobs and
+  SQLite pages are only scanned raw. "Medical" exclusion is file-name/path-based, not content
+  classification; journal/memory prose is exported as data. The bundle is plaintext and
+  hash-verified, not signed or encrypted.
+
+Not implemented: live runtime migration/cutover orchestration (stop/start, DSH/provider
+control), DSH session-store/projection-cache/workspace/schedule/profile/attachment migration
+(separate track), weights transfer (metadata/pointers only), subjective continuity proof,
+cloud sync/remote transport, signing/encryption, automatic backup scheduling/rotation,
+streaming bundles beyond the in-memory caps (64 MiB/file, 256 MiB total, 10k files; book list
+2 MiB/file, 8 MiB/200 files), and content classification of secrets/medical data in prose.
+Evidence is offline only: `internal/portable` 21 test functions / 41 subtests + 4
+`cmd/lin` home CLI functions (+ help golden), M25 offline drill **79 checks passed, 0 failed**,
+M21 drill re-run on `0.20.0` **36 checks passed, 0 failed**, M24 drill re-run on `0.20.0`
+**56 checks passed, 0 failed**, full `go test ./...` green, `gofmt`/`go vet` clean. No model,
+provider, network, GPU, real training, real adapter or live home was used; fixtures are
+synthetic offline data (`internal/m25fixture` / `cmd/linm25mock`). See
+[docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md) §10–§12.
 
 ## What is not implemented yet
 
@@ -1943,6 +2086,14 @@ root/line recovery ceremonies, fork/resolve events, interpreter provenance and l
 bearers — the journal, presets, projections, write path, lease and the Stage 1 lab content/
 key-recovery mechanics
 are proven at module level, and M13 names the exact remaining blockers per migration stage.
+M25 adds the portable home (`lin home export|verify|import|continuity|status`) on branch
+`lin/m25-portable-home` at version `0.20.0` — a data-only, hash-verified bundle of
+journals/memory/board/anchors/adapter pins/book list, tamper/count verification, gated
+atomic-ish import with backup+rollback and a data-only continuity report (no-copies D11); it is
+not a live migration orchestrator, carries no weight bytes/secrets/medical content, does not
+migrate DSH session caches/profiles/schedules, and cannot prove subjective continuity —
+design, runbook, limits and evidence in
+[docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md).
 
 ---
 
@@ -2312,6 +2463,24 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   76.6% statements), 4 CLI functions; M24 offline drill **56 checks passed, 0 failed**; M21 drill
   re-run at `0.19.0` **36 checks passed, 0 failed**. All fake-Soup; no GPU, network, provider
   call, real adapter or live home.
+- **M25 portable home (`internal/portable/*_test.go`, `internal/m25fixture`, `cmd/linm25mock`,
+  `cmd/lin/home_cli_test.go`, `tools/m25/`):** manifest roundtrip/canonical JSON/strict schema;
+  full staged-home export→verify→import→continuity happy path (source byte-identical, counts,
+  allowlist contents, no sentinel/weight bytes, receipt, target files); `--include-weights-
+  metadata` pointer; secret refusal in anchors and plain journals (value never printed); live-
+  source gate + never-fence + read-only export; verify tamper matrix (journal byte, missing/
+  extra file, root entry, manifest checksum, re-hashed counts, planted secret file, secret
+  content with rewritten manifest, weight bytes, adapter base pin, board self, line); unsafe
+  manifest paths (`..`, absolute, backslash, reserved name, ADS); secret pattern/name table;
+  status/missing anchors; derived line id; legacy M21 store pins; no-network/import guard;
+  import gates/dry-run/non-empty/`--replace` backup+record/overlap/protected/live refusals;
+  fresh/stale lock + concurrent import exactly-one-success; post-swap hook/verify rollback
+  (new target absent, replaced target byte-identical); 14-mutation continuity DIFF matrix;
+  source-vs-target + live continuity; memory logical digest independence; path/symlink fences;
+  CLI help golden, JSON/human contracts, exit codes, tampered bundle/import, continuity DIFF,
+  secret refusal, imported fake-bank `lin adapters bank list`. M25 offline drill **79 checks
+  passed, 0 failed**; M21 **36/36** and M24 **56/56** re-run on `0.20.0`; full `go test ./...`
+  green; `gofmt`/`go vet` clean. All fixtures offline; no model/provider/network/live home.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -2322,12 +2491,15 @@ root with `LINHOME_LIVE_SESSIONS=<root>`; it skips when `C:\Linhome\home\session
 ```text
 tools/lin/
   cmd/lin/                     CLI: journal, chat, tui, board/board self, compact, local, doctor,
-                               node, worker/dispatch, adapters + adapters bank commands, exit
+                               node, worker/dispatch, adapters + adapters bank commands, home
+                               (M25 export/verify/import/continuity/status), exit
                                codes, reports
   cmd/linmock/                 offline loopback Messages endpoint for drills (dev helper;
                                scripts: tool-then-text, memory-then-text, text-only)
   cmd/linworkermock/           M18 mock worker / allowlisted harness / offline fake dsh (dev helper)
   cmd/linm21mock/              M21 fake Soup runner for offline adapter-factory tests (dev helper)
+  cmd/linm25mock/              M25 offline fixture builder (journal/memory/board/fake bank) for
+                               the M25 drill and CLI tests (dev helper)
   internal/journal/            frames, analyzer, segment planner, manifest, segment/verify/stitch,
                                v4 writer, Windows named-semaphore / POSIX flock lease, layout
   internal/gateway/            DeepSeek Messages wire client: request projection, SSE parser,
@@ -2370,6 +2542,13 @@ tools/lin/
                                bank/router (registry, immutable bundles, eval/base/hash gates,
                                explicit/keyword routing, route log, export, selection rollback,
                                legacy M21 store migration, mutation lock)
+  internal/portable/           M25 portable home: manifest/bundle schema, read-only home scan,
+                               consistent memory snapshot + logical digest, adapter evidence/
+                               pins/weights pointer, secret scan, export, verify, import
+                               (staging/backup/swap/rollback/receipt), continuity, status, fences
+                               + single-host locks
+  internal/m25fixture/         M25 offline fixture builders (journal/memory/board/fake bank/
+                               legacy store; tests and cmd/linm25mock only; no live data)
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```

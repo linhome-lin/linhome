@@ -94,7 +94,16 @@ import (
 // append-only history/decision log and a runtime-config export hook. M21
 // commands and the single-adapter index.json format are unchanged; no v4
 // journal change (see docs/M24-ADAPTER-BANK.md).
-const Version = "0.19.0"
+// 0.20.0 (M25) adds the portable home: `lin home export|verify|import|
+// continuity|status` builds a data-only, hash-verified bundle of the line's
+// durable state (v4 journals, consistent living-memory snapshot, board state,
+// identity anchors, adapter registry/pins/evidence, optional book list),
+// verifies it, installs it on an empty/new home with backup+rollback, and
+// checks data continuity (never subjective continuity). Secrets, medical files,
+// credentials, DPAPI material and weight bytes are excluded; live-source reads
+// are read-only and explicitly gated; no model/provider/network call is made.
+// No v4 journal change (see docs/M25-PORTABLE-HOME.md).
+const Version = "0.20.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

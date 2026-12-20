@@ -6,7 +6,11 @@ integrated with the M19/M20/M22 board line on `lin/m23-integration` at tool vers
 `lin/m23-integration`) adds the adapter bank + deterministic router on top of this store at tool
 version `0.19.0` (see [`M24-ADAPTER-BANK.md`](M24-ADAPTER-BANK.md)); M21 commands, fences,
 operator gates and adapter/manifest schemas are unchanged by M23/M24; only the recorded
-`toolVersion` is `0.19.0` for runs written on the M24 branch.
+`toolVersion` is `0.19.0` for runs written on the M24 branch. M25 (`lin/m25-portable-home`, from
+`lin/m24-adapter-bank`) adds the portable home at tool version `0.20.0` (see
+[`M25-PORTABLE-HOME.md`](M25-PORTABLE-HOME.md)); M21 commands, fences, operator gates and
+schemas are unchanged by M23/M24/M25, the recorded `toolVersion` is `0.20.0` on the M25 branch,
+and the M21 drill passes **36 checks** on all three branches.
 **Scope:** a controlled pipeline from curated episodes to a versioned, exam-gated, rollback-able
 LoRA adapter for the line's own model. **Not** automatic weight changes: no agent and no script
 promotes an adapter without an explicit operator act.
@@ -723,6 +727,11 @@ On the M24 branch (`lin/m24-adapter-bank`, `lin 0.19.0`) the same M21 drill was 
 except for the version expectation: **36 checks passed, 0 failed**; the separate M24 bank drill
 passes **56 checks**. M24 builds on the M21 store without changing its commands or schema; see
 [`M24-ADAPTER-BANK.md`](M24-ADAPTER-BANK.md).
+On `lin/m25-portable-home` (`0.20.0`) the same M21 drill was re-run again with only the version
+expectation changed: **36 checks passed, 0 failed**; the M24 bank drill passes **56 checks** and
+the new M25 portable-home drill passes **79 checks**. M25 reads the M21/M24 store's registry,
+manifest/evidence files and weight hashes as data-only bundle pins (never weight bytes); see
+[`M25-PORTABLE-HOME.md`](M25-PORTABLE-HOME.md).
 
 ### 10.2 Offline CLI flow
 

@@ -146,8 +146,13 @@ On `lin/m23-integration` (`0.18.0`) two integration checks were added (root help
 the board/M22 and adapters/M21 groups; `lin board --help` works in the same binary) → **36 checks
 passed, 0 failed**. On `lin/m24-adapter-bank` (`0.19.0`) the same drill was re-run with only the
 version expectation changed → **36 checks passed, 0 failed**; the additive M24 adapter-bank drill
-lives in [`tools/m24/`](../m24/README.md) (**56 checks passed, 0 failed**). The M21 assets, exam,
-oracle responses and fake runner are unchanged by M24.
+lives in [`tools/m24/`](../m24/README.md) (**56 checks passed, 0 failed**). On
+`lin/m25-portable-home` (`0.20.0`) the same drill was re-run again with only the version
+expectation changed → **36 checks passed, 0 failed**; M24 stays **56 checks** and the new M25
+portable-home drill lives in [`tools/m25/`](../m25/README.md) (**79 checks passed, 0 failed**).
+M25 transports the M21/M24 registry, base pin and evidence as data-only bundle pins (never
+weight bytes); see [`docs/M25-PORTABLE-HOME.md`](../../docs/M25-PORTABLE-HOME.md). The M21
+assets, exam, oracle responses and fake runner are unchanged by M24/M25.
 
 ## Real smoke evidence
 

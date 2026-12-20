@@ -91,7 +91,7 @@ $badResponsesPath = Join-Path $WorkDir 'bad-responses.json'
 
 Write-Host '== M21 offline drill (fake Soup, sentinel DSH_HOME) =='
 $r = Invoke-Lin @('version')
-Assert-True 'lin version is 0.19.0' (($r.Code -eq 0) -and ($r.Output -match 'lin 0\.19\.0')) $r.Output
+Assert-True 'lin version is 0.20.0' (($r.Code -eq 0) -and ($r.Output -match 'lin 0\.20\.0')) $r.Output
 $r = Invoke-Lin @('--help')
 Assert-True 'root help lists both board/M22 and adapters/M21' (($r.Code -eq 0) -and ($r.Output -match 'lin board \[status') -and ($r.Output -match 'M22 Lin state indicator') -and ($r.Output -match 'lin adapters <build-dataset') -and ($r.Output -match 'M21 adapter factory')) $r.Output
 $r = Invoke-Lin @('board', '--help')

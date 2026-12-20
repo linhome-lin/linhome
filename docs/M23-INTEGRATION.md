@@ -19,6 +19,15 @@ behaviour is unchanged and its history below is kept as written). M24's additive
 the M21 drill re-run on `0.19.0` still passes **36 checks** and the new M24 drill passes **56
 checks**.
 
+**M25 note:** branch `lin/m25-portable-home` (from `lin/m24-adapter-bank` at `91efbafd`) keeps
+every M23 behaviour, board/self rule, M21 command and M24 bank rule unchanged and adds the M25
+portable home (`lin home export|verify|import|continuity|status`) at tool version `0.20.0`; the
+shared changes are the version bump/identity lines, an extra root-usage line for `lin home`, and
+version assertions/goldens. M23's board/self behaviour is unchanged and its history below is
+kept as written. On `0.20.0` the M21 drill passes **36 checks**, the M24 drill **56 checks** and
+the new M25 drill **79 checks**. See [`M25-PORTABLE-HOME.md`](M25-PORTABLE-HOME.md) and
+[`tools/lin/README.md`](../tools/lin/README.md).
+
 **Safety record.** No provider spend, no credential read, no real laptop/GPU training, no
 `train --execute`, `promote` or `rollback` against real artifacts, and no push. All Go tests use
 temp dirs and the offline fake Soup runner; the M21 offline drill uses a sentinel fake `DSH_HOME`

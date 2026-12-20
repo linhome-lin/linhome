@@ -59,5 +59,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\m21\run-m21-drill.ps1
 # M21 drill: 36 checks passed, 0 failed
 ```
 
+Re-run on `0.20.0` (M25 branch `lin/m25-portable-home`, 2026-12-20): the M24 drill still passes
+**56 checks** and the M21 drill **36 checks** (only the version expectation changed); the new M25
+portable-home drill passes **79 checks**. M25 (`lin home export|verify|import|continuity|status`)
+transports the bank's registry, frozen base pin, eval/run evidence and weight-file hashes as
+data-only bundle pins/pointers — never weight bytes — and leaves all M24 commands and formats
+unchanged; an imported store is manifest-only until weights are re-attached. See
+[`docs/M25-PORTABLE-HOME.md`](../../docs/M25-PORTABLE-HOME.md) and
+[`tools/m25/`](../m25/README.md).
+
 `oracle-responses.json` in `tools/m21/drill/` remains scripted test input only;
 never train on it and never treat it as an answer key.

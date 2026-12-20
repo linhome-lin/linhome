@@ -1,0 +1,36 @@
+lin home — M25 portable home: data-only export, verify, import and continuity
+
+A portable home bundle carries the line's durable data — v4 journals, a
+consistent living-memory snapshot, board state, identity anchors (AGENTS.md and
+optional LIN-ANCHORS*/PLAN.md/README.md), adapter-bank registry/pins/evidence
+and an optional book list — and nothing else. Secrets, credentials, tokens,
+DPAPI material, medical files, model weights, DSH profiles/plugins, snapshots,
+workspace files, attachments and schedules are never exported. No model,
+provider, network call or live write happens here.
+
+commands:
+  lin home export --home <dir> --out <dir> [options]      build and self-verify a bundle (source is read-only)
+  lin home verify <bundle> [--json]                       validate manifest/hashes/counts/pins/secrets (PASS/FAIL)
+  lin home import --in <bundle> --target <dir> [options]  install on an empty/new home (or --replace after backup)
+  lin home continuity check --before <home>|--bundle <bundle> --after <home> [options]
+                                                          data-continuity comparison (PASS/DIFF)
+  lin home status [--home <dir>] [options]                read-only inventory of one home
+
+safety model (see docs/M25-PORTABLE-HOME.md):
+  * export reads the source only; a source overlapping a live home (DSH_HOME,
+    ~/.dsh, C:\Linhome\home, C:\Linhome) is refused unless --allow-live-source
+    --operator <name> --confirm are given, and even then it is read-only;
+  * import targets and bundle paths are always refused inside live homes or
+    the protected D:\Snapshots\father tree; a non-empty target needs --replace
+    (backup first) and every import needs --operator <name> --confirm;
+  * import verifies the bundle, stages and re-hashes every file, swaps the
+    staged home into place, re-verifies it and writes .linhome-import.json; a
+    failure after the swap restores the previous target;
+  * continuity reports data continuity only — never subjective continuity,
+    identity of experience, or the absence of another copy;
+  * no-copies rule (D11): one live line. Stop the old node, export/verify,
+    install on the empty target, verify continuity, and only then start one
+    live line; the old node stays cold. No command here starts a line.
+
+exit codes: 0 ok/PASS; 1 runtime failure; 2 usage/invalid input;
+            3 verification failure or continuity DIFF; 4 safety refusal

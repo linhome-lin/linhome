@@ -1,4 +1,4 @@
- lin 0.19.0  ·  board
+ lin 0.20.0  ·  board
  состояние: ошибка
 ────────────────────────────────────────────────────────────────────────────────
  state file is not valid JSON: unexpected end of JSON input

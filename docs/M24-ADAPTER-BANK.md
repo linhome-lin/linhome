@@ -14,6 +14,17 @@ M24 offline drill (**56 checks passed, 0 failed**) and the M21 drill re-run on
 `0.19.0` (**36 checks passed, 0 failed**). No real Soup run, GPU, provider call,
 network call, live home or live DSH was touched. See §9 and §11.
 
+**M25 note (2026-12-20).** Branch `lin/m25-portable-home` (from this branch at `91efbafd`, tool
+version `0.20.0`) adds the M25 portable home (`lin home export|verify|import|continuity|status`)
+as a separate command family; M24's bank commands, registry `adapter-bank.json`, history/route
+logs, locks, router precedence and legacy M21 migration are unchanged. M25 carries the bank's
+registry, frozen base pin, eval/run evidence and weight-file hashes as **data-only pins/pointers**
+in a portable bundle — never weight bytes — and can verify/compare them; an imported store is
+manifest-only until weights are re-attached. On `0.20.0` the M24 drill still passes **56 checks**,
+the M21 drill **36 checks** and the new M25 drill **79 checks**; the M24 drill was re-run on
+`0.20.0` with only its version expectation updated. See
+[`M25-PORTABLE-HOME.md`](M25-PORTABLE-HOME.md).
+
 ## 0. Verdict for Dima
 
 | Question | Answer |
