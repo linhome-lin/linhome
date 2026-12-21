@@ -20,6 +20,16 @@ failed**) and the M24 drill re-run on `0.20.0` (**56 checks passed, 0 failed**).
 Full `go test ./...` green; `gofmt`/`go vet` clean. No provider/network call, no
 model run, no GPU, no real training, no live home write. See §10 and §12.
 
+**M26 note (2026-12-21).** Branch `lin/m26-self-edit-protocol` (from this
+branch at `1219c4ae`) is **design only**: no M25 code, schema, bundle, fence or
+drill is changed. It designs the M26 self-edit & continuity protocol, which
+uses M25 export/verify/import/continuity as the data checkpoint of a weight/self
+change and proposes (for a later additive implementation) a gated `state/`
+category — state notes with overtones, observer notes, plans, checkpoints and a
+hash-chained self-edit log — plus a `state` manifest block and continuity
+checks; weights remain out of M25. M25 stays data-only and never claims
+subjective continuity. See [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md).
+
 ## 0. Verdict for Dima
 
 | Question | Answer today |
@@ -646,6 +656,12 @@ except in the explicit `--allow-live-source` drill case against a temp sentinel.
   hardening beyond the checks above.
 - **Board/task/schedule migration:** `schedule.json` and workspace registry are
   deliberately not exported; schedules remain a DSH/M13 gap.
+- **Self-edit / state notes / drift (M26, design only):** the state-note schema
+  with overtones, observer notes, drift diff, plan/checkpoint/rollback and
+  weight-level self-edit are designed in
+  [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md), not in M25; M25's
+  data-only bundle and continuity remain the checkpoint substrate and are
+  unchanged.
 
 ## 12. File map
 

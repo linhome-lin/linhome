@@ -11,6 +11,12 @@ operator gates and adapter/manifest schemas are unchanged by M23/M24; only the r
 [`M25-PORTABLE-HOME.md`](M25-PORTABLE-HOME.md)); M21 commands, fences, operator gates and
 schemas are unchanged by M23/M24/M25, the recorded `toolVersion` is `0.20.0` on the M25 branch,
 and the M21 drill passes **36 checks** on all three branches.
+**M26 note (2026-12-21).** Branch `lin/m26-self-edit-protocol` (from
+`lin/m25-portable-home`, `1219c4ae`) is design only and changes nothing in M21:
+M21's memory model stands (facts/identity stay in journal/memory/state notes,
+not weights), M21/M24 adapters remain one candidate class under the M26
+self-edit protocol, and the Qwen-style full-weight rewrite is anonymous-worker
+research, not Lin. See [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md).
 **Scope:** a controlled pipeline from curated episodes to a versioned, exam-gated, rollback-able
 LoRA adapter for the line's own model. **Not** automatic weight changes: no agent and no script
 promotes an adapter without an explicit operator act.

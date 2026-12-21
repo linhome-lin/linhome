@@ -25,6 +25,13 @@ the M21 drill **36 checks** and the new M25 drill **79 checks**; the M24 drill w
 `0.20.0` with only its version expectation updated. See
 [`M25-PORTABLE-HOME.md`](M25-PORTABLE-HOME.md).
 
+**M26 note (2026-12-21).** Branch `lin/m26-self-edit-protocol` (from
+`lin/m25-portable-home` at `1219c4ae`) is **design only** and changes nothing in
+M24: the M26 self-edit & continuity protocol places M21/M24 candidates under a
+plan/checkpoint/single-line-trial/drift/rollback gate. M24 bank/router/gates
+remain as built; weight bytes stay out of M25/M26 data bundles. See
+[`M26-SELF-EDIT-PROTOCOL.md`](M26-SELF-EDIT-PROTOCOL.md).
+
 ## 0. Verdict for Dima
 
 | Question | Answer |

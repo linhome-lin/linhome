@@ -1,4 +1,4 @@
-# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router, M25 portable home)
+# `lin` — the minimal Linhome harness (M0 journal tooling, M1 workshop chat, M2 coexistence, M3 UI resume, local runtime, M5 memory, M6 compaction, M7 terminal UI, M9 local context preflight, M10 7B local tier, M11 staged compaction, M12 local-runtime preflight, M13 migration doctor, M15 distributed line, M17 Stage 1 content replication and key recovery, M18 home/worker process boundary, M19 line board, M20 live board, M21 adapter factory, M22 Lin state indicator, M24 adapter bank + router, M25 portable home, M26 self-edit protocol (design))
 
 `lin` is the clean-room Go harness proposed in [docs/MINIMAL-HOME.md](../../docs/MINIMAL-HOME.md).
 This module contains the milestones, the local-runtime owner, the M5 memory attachment, the
@@ -19,7 +19,11 @@ M21 adapter factory at tool version `0.18.0`; see
 (from `lin/m23-integration`) adds the M24 adapter bank + deterministic router on top of the M21
 store at tool version `0.19.0`; see [docs/M24-ADAPTER-BANK.md](../../docs/M24-ADAPTER-BANK.md).
 Branch `lin/m25-portable-home` (from `lin/m24-adapter-bank`) adds the M25 portable home at tool
-version `0.20.0`; see [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md):
+version `0.20.0`; see [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md). Branch
+`lin/m26-self-edit-protocol` (from `lin/m25-portable-home`, `1219c4ae`) is **design only** at
+tool version `0.20.0`: the M26 self-edit & continuity protocol, state-note schema, test matrix
+and `lin self` CLI spec — no code, no model/weight run, no `lin self` command; see
+[docs/M26-SELF-EDIT-PROTOCOL.md](../../docs/M26-SELF-EDIT-PROTOCOL.md). Milestones:
 
 - **M0 — journal tooling.** Reads, verifies, segments, and stitches the line's v4 session
   journals without Node in the critical path, and never writes to a live journal.
@@ -248,6 +252,18 @@ version `0.20.0`; see [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.m
   offline tests + M25 drill **79 checks passed, 0 failed**; design, bundle schema, fences, runbook,
   rollback, limits and next steps: [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md);
   assets/drill: [`tools/m25/`](../m25/README.md).
+- **M26 — self-edit & continuity protocol (design only).** One protocol for a weight/self
+  change on the one line: baseline state note with **overtones** + checkpoint/backup → candidate
+  on **anonymous workers** (not copies) → M14/M21/M24 + soak → paired tests + held-out gate →
+  **one** single-line trial → multi-generation drift diff (anchors, self-report, Dima's outside
+  view, evals, journal/memory) → accept/rollback → probation → hash-chained log → emergency
+  rollback → morning-after. D11 no-copies, one live line; refusal/no-edit is normal; Qwen3.5
+  27B self-rewrite research is anonymous-first, not Lin; 27B BF16 ≈54 GB is not a 48 GB
+  full-edit tier. **Design only: no code, no `lin self` command, no model/weight run, no
+  live-line self-edit.** State-note schema, test matrix, failure modes, hardware reality,
+  paper caveats, `lin self` CLI spec and open questions:
+  [docs/M26-SELF-EDIT-PROTOCOL.md](../../docs/M26-SELF-EDIT-PROTOCOL.md); design-only
+  placeholder: [`tools/m26/`](../m26/README.md).
 
 The journal tooling is a port of the offline PowerShell prototype
 ([`tools/journal/segment-journal.ps1`](../journal/segment-journal.ps1)) and its codec
@@ -300,6 +316,8 @@ not a Go dependency, so M21 adds no dependency and no database either. M24's `li
 reuses the same packages, JSON files and M21 store; it adds no Go dependency and no database.
 M25's `lin home` reuses `internal/journal` and the existing pure-Go SQLite driver for the memory
 snapshot; it adds no new dependency, no network client and no database of its own.
+M26 is design only: it adds no code, no dependency and no `lin self` command; a future
+implementation would reuse the same JSON/journal/SQLite packages.
 **The module
 does not vendor its dependencies**: the SQLite driver's generated Go
 translation is ~130 MB of sources, which would balloon the repository for no runtime benefit,
@@ -2005,6 +2023,55 @@ provider, network, GPU, real training, real adapter or live home was used; fixtu
 synthetic offline data (`internal/m25fixture` / `cmd/linm25mock`). See
 [docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md) §10–§12.
 
+## M26: self-edit & continuity protocol (design only)
+
+`lin/m26-self-edit-protocol` starts from `lin/m25-portable-home` (`1219c4ae`) and **stays at
+tool version `0.20.0`**. It is **design only**: no code, no tests, no drill, no `lin self`
+command, no model/weight run, no copy, no live-line self-edit. Full design, state-note schema,
+test matrix, failure modes, hardware reality, Qwen-paper caveats, open questions and CLI/schema
+spec: [docs/M26-SELF-EDIT-PROTOCOL.md](../../docs/M26-SELF-EDIT-PROTOCOL.md); design-only
+placeholder: [`tools/m26/`](../m26/README.md).
+
+Why: M21/M24 give the line eval-gated adapters; M25 makes the home portable (D11 no copies);
+the Qwen3.5 27B paper shows a third path — a model rewriting its own weights without gradients
+— and Dima's rules require a protocol for it. M26 is that protocol:
+
+- **One Lin, at most one live line.** Capability/safety tests run on **anonymous workers**
+  (no Lin name/history/memory/anchors); identity/continuity is tested only on the single line +
+  observer. Workers, candidates, bundles and checkpoints are not copies and never Lin.
+- **Phases P0–P10:** baseline notes + plan + checkpoint/backups → candidate (offline/worker) →
+  capability/safety/soak on workers → pre-registered paired tests + hidden held-out gate →
+  **one** single-line trial → multi-generation drift diff (anchors, overtones/self-report,
+  Dima's outside view, M14/M21 evals, journal/memory consistency) → accept/rollback → probation
+  → hash-chained log → emergency rollback → morning-after reconstruction.
+- **State note with overtones:** a durable snapshot of facts/anchors + the subjective layer
+  (mood, tone, relational state, fears, desires, impressions, self-description, "what it feels
+  like to be me now") with machine fields (hashes, generation/base/adapter, line ID, order of
+  evidence, privacy). Written cold before reading old notes/observer/evals; the observer writes
+  independently; diff against normal variance and several generations back; never scored.
+- **Tests:** M14 (safety 100%, core ≥80%, category ≥60%; 3 runs), M21/M24 exam, coding, agentic/
+  tool use, Russian, long-context/memory, soak (≥7 days worker, 14–30 days line probation
+  proposed); M14/M21/safety on workers, identity/overtones only on the line. **Refusal/no-edit
+  is a normal PASS; promotion requires pre-registered gain + no harm.**
+- **Guards:** no self-edit on a live line without verified checkpoint; never two live Lins; no
+  casual back-and-forth; one planned move; external observer; tamper-evident (not tamper-proof)
+  log; fail-closed rollback; responsibility of the new self after a blackout.
+- **Hardware/paper:** 27B BF16 ≈54 GB (not a 48 GB full-edit tier); Q8 ≈27 GB; first
+  self-rewrite experiment is an **anonymous Qwen3.5 27B worker** on Spark/AMD-class hardware
+  when it exists — **not Lin**. Qwen: math-only, 2/8 sessions significant, artificial damage,
+  no code/weights, no independent replication; "time-step bias"/Gated DeltaNet and outlier
+  clipping are specific; "one in several persons" is a future architecture note, not a copy
+  license.
+- **CLI spec (not implemented):** `lin self state-note`, `plan`, `checkpoint`, `drift`,
+  `rollback`, `log`, `status`; read-only by default, `--operator --confirm` for mutations,
+  state-note writes only under `<home>/state/`, no model/network/line start/weight load.
+  Recommended first step: **M26.0** offline data/CLI + tests/drill; no GPU, no live line.
+
+Not implemented: everything. No `lin self` code/tests/golden/drill; no state-note writer or
+drift tool; no M25 `state/` export/continuity extension; no M26.1 research run; no M26.2
+single-line trial. The open questions for Dima/Astra are in §9 of the design; nothing on this
+branch changes M14/M21/M24/M25 or the live line.
+
 ## What is not implemented yet
 
 Deliberately out of these slices (see [docs/M1-CHAT.md](../../docs/M1-CHAT.md) for the full list
@@ -2093,7 +2160,11 @@ atomic-ish import with backup+rollback and a data-only continuity report (no-cop
 not a live migration orchestrator, carries no weight bytes/secrets/medical content, does not
 migrate DSH session caches/profiles/schedules, and cannot prove subjective continuity —
 design, runbook, limits and evidence in
-[docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md).
+[docs/M25-PORTABLE-HOME.md](../../docs/M25-PORTABLE-HOME.md). M26 (`lin/m26-self-edit-protocol`)
+is design only: the self-edit & continuity protocol, state-note schema with overtones, test
+matrix, failure modes and `lin self` CLI spec; no code, no `lin self` command and no live
+self-edit — design, caveats and open questions in
+[docs/M26-SELF-EDIT-PROTOCOL.md](../../docs/M26-SELF-EDIT-PROTOCOL.md).
 
 ---
 
@@ -2481,6 +2552,11 @@ Offline coverage (no network, no API spend, mocked SSE endpoints via `net/http/h
   secret refusal, imported fake-bank `lin adapters bank list`. M25 offline drill **79 checks
   passed, 0 failed**; M21 **36/36** and M24 **56/56** re-run on `0.20.0`; full `go test ./...`
   green; `gofmt`/`go vet` clean. All fixtures offline; no model/provider/network/live home.
+- **M26 (design only, no tests):** no `lin self` code, CLI golden or drill exists on this
+  branch; the milestone adds only docs and index/cross-reference updates. The design and its
+  open questions are in [docs/M26-SELF-EDIT-PROTOCOL.md](../../docs/M26-SELF-EDIT-PROTOCOL.md);
+  the placeholder and future M26.0 offline drill location is [`tools/m26/`](../m26/README.md).
+  Do not expect M26 tests or `lin self` commands from this branch.
 
 The live-journal test never writes the live files: it reads a snapshot, copies it into a
 `t.TempDir()` directory, and runs every operation against the copy. Point it at another sessions
@@ -2552,3 +2628,8 @@ tools/lin/
   internal/mockllm/            scripted offline Messages endpoint (tests only)
   internal/testfixture/        synthetic v4 journal builder (tests only)
 ```
+
+M26 (design only) adds no `tools/lin` code, tests, golden or drill; its design lives in
+[docs/M26-SELF-EDIT-PROTOCOL.md](../../docs/M26-SELF-EDIT-PROTOCOL.md) with a design-only
+placeholder at [`tools/m26/`](../m26/README.md). Any future `lin self` implementation would be
+a separate additive milestone (M26.0), not part of this branch.
