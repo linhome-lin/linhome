@@ -23,6 +23,16 @@ func acquireLease(dir string) (writerLease, error) {
 	return acquirePlatformLease(dir)
 }
 
+// SessionLeaseHeld reports whether another live writer currently holds the
+// session write lease for dir. It is a read-only probe used by M26 cold-home
+// checks and never writes the session directory: on Windows it tests the
+// app-compatible named semaphore without creating a file; on POSIX it takes
+// and immediately releases a non-blocking flock on an existing session.lock.
+// It is best effort: a writer can start immediately after the probe returns.
+func SessionLeaseHeld(dir string) (bool, error) {
+	return sessionLeaseHeld(dir)
+}
+
 // ensureDir creates the session directory (owner-only, like the app's
 // materializer) before the lease file or semaphore name is derived from it.
 func ensureDir(dir string) error {

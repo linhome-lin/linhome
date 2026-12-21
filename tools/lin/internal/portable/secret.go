@@ -176,6 +176,17 @@ func SecretRuleNames() []string {
 	return names
 }
 
+// ScanSecretText scans one decoded text blob with the M25 high-confidence
+// secret content rules and returns findings by relative path and rule name;
+// matched values are never returned. It is additive for M26.0 note/observer
+// secret scanning and changes no M25 behavior.
+func ScanSecretText(relative string, text []byte) []SecretFinding {
+	findings := make([]SecretFinding, 0)
+	seen := map[string]bool{}
+	scanTextFindings(relative, text, &findings, seen)
+	return findings
+}
+
 // scanTextFindings scans one decoded text chunk (line by line) and appends the
 // first finding per rule. The matched text is never returned.
 func scanTextFindings(relative string, text []byte, findings *[]SecretFinding, seen map[string]bool) {

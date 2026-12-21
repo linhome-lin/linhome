@@ -1037,7 +1037,7 @@ func TestEmptyAdapterBankAndUnrelatedAdaptersDir(t *testing.T) {
 		if err := os.MkdirAll(bankDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		emptyBank := `{"schemaVersion":1,"kind":"linhome-adapter-bank","tool":"lin adapters bank","toolVersion":"0.20.0","adapters":[],"mappings":{},"sessions":{},"sequence":0}` + "\n"
+		emptyBank := `{"schemaVersion":1,"kind":"linhome-adapter-bank","tool":"lin adapters bank","toolVersion":"0.21.0","adapters":[],"mappings":{},"sessions":{},"sequence":0}` + "\n"
 		if err := os.WriteFile(filepath.Join(bankDir, "adapter-bank.json"), []byte(emptyBank), 0o600); err != nil {
 			t.Fatal(err)
 		}

@@ -1,4 +1,4 @@
- lin 0.20.0  ·  board
+ lin 0.21.0  ·  board
  brain: remote · deepseek/deepseek-flash · balance: 12.50 USD
  Занят до 14:30 — Работаю. Можешь писать
  Лин: ясность ●●○○ · нагрузка 62% · самочувствие degraded · настроение tired

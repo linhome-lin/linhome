@@ -180,7 +180,7 @@ func fakeWorkerArgs(mode string, extra ...string) []string {
 
 func TestWorkerCLIHelpAndVersion(t *testing.T) {
 	code, stdout, _ := runCLI(t, "version")
-	if code != 0 || !strings.Contains(stdout, "lin 0.20.0") {
+	if code != 0 || !strings.Contains(stdout, "lin 0.21.0") {
 		t.Fatalf("version: code=%d stdout=%q", code, stdout)
 	}
 	code, stdout, _ = runCLI(t, "worker", "--help")

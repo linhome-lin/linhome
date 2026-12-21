@@ -68,5 +68,11 @@ unchanged; an imported store is manifest-only until weights are re-attached. See
 [`docs/M25-PORTABLE-HOME.md`](../../docs/M25-PORTABLE-HOME.md) and
 [`tools/m25/`](../m25/README.md).
 
+Re-run on `0.21.0` (M26.0 branch `lin/m26.0-offline`, 2026-12-22): the M24 drill still passes
+**56 checks** and the M21 drill **36 checks** (only the version expectation changed). M26.0
+adds the offline `lin self` self-edit & continuity protocol; M24 commands/schemas/gates are
+unchanged and weight bytes stay out of M25/M26 data bundles. See
+[`docs/M26.0-OFFLINE.md`](../../docs/M26.0-OFFLINE.md).
+
 `oracle-responses.json` in `tools/m21/drill/` remains scripted test input only;
 never train on it and never treat it as an answer key.

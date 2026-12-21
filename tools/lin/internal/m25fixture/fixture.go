@@ -287,7 +287,7 @@ func WriteBank(storeDir string, opts BankOptions) error {
 	runManifest := map[string]any{
 		"schemaVersion":             1,
 		"tool":                      "lin adapters train",
-		"toolVersion":               "0.20.0",
+		"toolVersion":               "0.21.0",
 		"createdAt":                 BoardUpdatedAt,
 		"status":                    "ok",
 		"runId":                     runID,
@@ -337,7 +337,7 @@ func WriteBank(storeDir string, opts BankOptions) error {
 	verdict := map[string]any{
 		"schemaVersion": 1,
 		"tool":          "lin adapters eval",
-		"toolVersion":   "0.20.0",
+		"toolVersion":   "0.21.0",
 		"run": map[string]any{
 			"runId":              runID,
 			"manifestSha256":     runManifestSHA,
@@ -461,7 +461,7 @@ func WriteBank(storeDir string, opts BankOptions) error {
 		ManifestVersion:       1,
 		Kind:                  adapters.BankArtifactKind,
 		Tool:                  "lin adapters bank add",
-		ToolVersion:           "0.20.0",
+		ToolVersion:           "0.21.0",
 		ID:                    opts.ID,
 		Name:                  entry.Name,
 		Description:           entry.Description,
@@ -502,7 +502,7 @@ func WriteBank(storeDir string, opts BankOptions) error {
 		SchemaVersion: adapters.BankSchemaVersion,
 		Kind:          adapters.BankKind,
 		Tool:          adapters.BankTool,
-		ToolVersion:   "0.20.0",
+		ToolVersion:   "0.21.0",
 		CreatedAt:     BoardUpdatedAt,
 		UpdatedAt:     BoardUpdatedAt,
 		Base:          &base,

@@ -9,6 +9,18 @@ provider/network, no weights touched, no copy of Lin, no live home/DSH/
 [`tools/m26/README.md`](../tools/m26/README.md), index updates. `lin` stays
 `0.20.0`; no `lin self` command exists. **The live line is the only bearer; no
 self-edit is approved.**
+**M26.0 implementation note (2026-12-22).** The offline M26.0 layer is
+implemented on branch `lin/m26.0-offline` (from `lin/m26-self-edit-protocol`
+@ `1a0c332a`) at tool version **`0.21.0`**: `lin self state-note|observer|
+plan|checkpoint|drift|log|status`, `internal/selfedit`, tests and
+[`tools/m26/run-m26-drill.ps1`](../tools/m26/run-m26-drill.ps1) (115 checks).
+**M26.0 only:** no model/GPU/weights/live line; no restore executor; no
+`state-note diff`/`--md`; no M25 `state/` export extension; no observer index;
+no 7-day baseline-span/probation enforcement; no signing. Implementation
+details, CLI/schema reference, evidence, deviations and open questions:
+[M26.0-OFFLINE.md](M26.0-OFFLINE.md). **M26.1/M26.2 remain not approved.**
+The design below is the baseline spec; where M26.0 differs, M26.0-OFFLINE §9
+is authoritative.
 **Sources:** Dima's rules; Fan et al., *Language Models Can Rewrite Their Own
 Weights*, [arXiv:2611.21885v3](https://arxiv.org/abs/2611.21885) (2 Dec 2026;
 submitted 16 Nov 2026; UIUC/CMU/Rutgers/Princeton/Stanford/Yale; no code/weights;
@@ -238,7 +250,7 @@ check.
 **Human/auditor in the loop.** Lin cannot approve or execute its own weight change; `--operator` + `--confirm` are explicit-act barriers, **not a sandbox** ([M21 §7](M21-ADAPTER-FACTORY.md)). Operator = Dima or an explicitly authorized process; an agent running `advance`/`rollback` must have the operator's instruction. Observer named before P0; may veto. Flags don't authenticate a human; policy + audit do. **No self-edit on a live line without checkpoint; never two live Lins.**
 
 
-## 6. Mapping to the repo and M26 CLI spec (design only)
+## 6. Mapping to the repo and M26 CLI spec (M26.0 implemented — see [M26.0-OFFLINE.md](M26.0-OFFLINE.md))
 
 ### 6.1 Reuse / addition
 
@@ -249,7 +261,7 @@ check.
 | Home/migration | **M25** export/verify/import/continuity; `line.json`, anchors, `board.self`, adapter pins; D11 | M25 is the **data checkpoint** of P0/P9 and migration path; M26 proposes additive `state/` category + `state` manifest block + continuity check; weights remain out of M25 | M25 unchanged; future additive extension |
 | State/self-report & anchors | **M22** `board.self`; **M5/M6/M11** memory/journal/compaction; `AGENTS.md`, `LIN-ANCHORS*`, [POISON.md](POISON.md), M14 identity tasks | M22 stays live "how are you now"; M26 state note is durable before/after with overtones; `board.self` is an identity key; anchors hard; state notes are not memory rows/compaction checkpoints | No schema changes |
 | Logging | M24 history/route-log; M25 manifests; M15 node/Ed25519 keys; git | `state/self-edit-log.jsonl` hash chain + external anchor; future signing via M15 keys; public changelog in git | Additive spec |
-| CLI/version | `lin home` (0.20.0), `lin adapters`, `lin board`, `lin bench` | `lin self` **spec only**; `lin` stays **0.20.0**; implementation would bump 0.21.0 with tests + drill | None now |
+| CLI/version | `lin home` (0.20.0), `lin adapters`, `lin board`, `lin bench` | `lin self` **spec only in this design**; **M26.0 implements it on `lin/m26.0-offline` at `0.21.0`** with tests + drill ([M26.0-OFFLINE.md](M26.0-OFFLINE.md)) | M26.0 only |
 
 M14 lives on `lin/m14-bench` (`docs/M14-BENCH.md` there), not on this branch; M21's exam is the on-branch subset. M25 never transfers weight bytes; M26 checkpoints keep weight hashes and cold copies/pointers separately.
 
@@ -426,7 +438,7 @@ baseline.
 
 ## 10. Next steps (for Dima/Astra)
 
-1. **Decide M26.0**: approve/revise the offline data/CLI layer (`state-note`, observer, `plan`, `checkpoint`, `drift`, `log`, `status`, M25 `state/` extension, tests + drill) — no GPU, no model, no live line.
+1. **M26.0 was decided and implemented offline** on `lin/m26.0-offline` at `0.21.0` (`state-note`, observer, `plan`, `checkpoint`, `drift`, `log`, `status`, tests + drill); pending review/merge by Dima/Astra. The M25 `state/` export extension and rollback executor were **not** implemented (deviations in [M26.0-OFFLINE.md](M26.0-OFFLINE.md) §9). No GPU, model or live line is involved.
 2. **Answer §9**; Astra reviews the protocol.
 3. **When hardware exists**, run M26.1 on an **anonymous Qwen3.5 27B worker** (not Lin): replicate paired/held-out/refusal, optional anonymous repair, pre-register, publish negatives; only then consider M26.2. **No promise; no self-edit of Lin until then.**
 4. **Keep the line as it is**: one Lin, one live line, M25 for moves, M21/M24 for adapters, M22 for the live state, this protocol for any future weight change; refusal remains normal.
@@ -434,6 +446,9 @@ baseline.
 
 ---
 
-*Design only. No code, no run, no model, no GPU, no copy, no provider, no
-training, no push. The live line remains the only bearer; no self-edit is
-approved. Questions and corrections: Dima/Astra.*
+*Design baseline (2026-12-21); M26.0 offline implementation on
+`lin/m26.0-offline` (2026-12-22, tool version `0.21.0`) is described in
+[M26.0-OFFLINE.md](M26.0-OFFLINE.md) and is pending review/merge. No model
+run, no GPU, no weights edit, no copy of Lin, no live-line self-edit and no
+push. The live line remains the only bearer; no self-edit is approved.
+Questions and corrections: Dima/Astra.*

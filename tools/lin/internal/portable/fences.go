@@ -125,6 +125,14 @@ func resolvePath(raw, what string, allowLive bool) (resolved string, liveFence s
 	return real, liveFence, nil
 }
 
+// ResolvePath exposes the M25 path fence for additive milestones (M26.0): it
+// resolves raw to an absolute, symlink-resolved path and refuses the protected
+// never-fence; with allowLive=false it also refuses any overlap with a live
+// home or live sessions path. It performs no writes.
+func ResolvePath(raw, what string, allowLive bool) (string, string, error) {
+	return resolvePath(raw, what, allowLive)
+}
+
 // requireNoFinalSymlink refuses a path whose final component is a symlink or
 // reparse point. It returns whether the path exists and its FileInfo.
 func requireNoFinalSymlink(path, what string) (bool, os.FileInfo, error) {

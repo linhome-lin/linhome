@@ -108,7 +108,7 @@ func TestAdaptersBankCLIHelpAndUsage(t *testing.T) {
 		t.Fatalf("adapters help missing bank or M21 commands: %q", stdout)
 	}
 	code, stdout, _ = runCLI(t, "version")
-	if code != exitOK || !strings.Contains(stdout, "lin 0.20.0") {
+	if code != exitOK || !strings.Contains(stdout, "lin 0.21.0") {
 		t.Fatalf("version: code=%d stdout=%q", code, stdout)
 	}
 	// Missing required options are usage errors, not panics.

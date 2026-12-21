@@ -1,0 +1,50 @@
+lin self — M26.0 offline self-edit & continuity protocol
+
+Read-only by default. `lin self` never edits weights, loads a model, starts/stops a line,
+approves a self-edit or executes a rollback restore. State notes, observer notes, plans
+and the hash-chained log live only under <home>/state/; note/observer prose (overtones)
+is excluded from the log and from default show/drift output and requires --show-text.
+--home is explicit (or $LIN_HOME); DSH_HOME is never used silently. Plan and checkpoint
+mutations require a cold home (no held session write lease, no adapter-bank lock) and
+--operator <name> --confirm; state-note/observer adds write state only and may run while
+the line is live.
+
+commands:
+  lin self state-note add --home <dir> --from <draft.json|-> --phase <phase> [options]
+  lin self state-note show --home <dir> --id <note-id> [--show-text] [--json]
+  lin self state-note list --home <dir> [--json]
+  lin self state-note verify --home <dir> [--id <note-id>] [--json]
+  lin self observer add --home <dir> --from <draft.json|-> --plan <id> --operator <name> --confirm [--json]
+  lin self observer show|list|verify --home <dir> [options]
+  lin self plan new --home <dir> --kind <edit-kind> --candidate <manifest> --rollback <checkpoint-id>
+                    --observer <name> --why <text> --expires <RFC3339> --tests <prereg.json>
+                    --operator <name> --confirm [--json]
+  lin self plan show|list --home <dir> [--id <plan-id>] [--json]
+  lin self plan advance --home <dir> --id <plan-id> --to <phase> --evidence <sha256>...
+                         [--note <note-id>] --operator <name> --confirm [--json]
+  lin self plan close --home <dir> --id <plan-id> --outcome <accepted|no-edit|rolled-back>
+                      --reason <text> [--drift-report <file>] --operator <name> --confirm [--json]
+  lin self checkpoint create --home <dir> --out <dir> [--weights <dir>] [--home-backup <path>]
+                             [--rollback-drill <ref>] --operator <name> --confirm [--json]
+  lin self checkpoint show|verify --home <dir> --id <checkpoint-id> [--json]
+  lin self drift --home <dir> --current <note-id> (--baseline <note-id>... | --generations <n>)
+                 [--observer <observer-id>] [--evals <dir>] [--show-text] [--json]
+  lin self log show|verify --home <dir> [--anchor <file>] [--json]
+  lin self status --home <dir> [--json]
+
+phases: baseline -> candidate -> worker-eval -> paired-gate -> single-line-trial
+        -> drift-observation -> accepted | no-edit | rolled-back
+state-note phases: baseline, pre-edit, post-edit-cold, post-edit-reconciled,
+        check-24h/3d/7d/14d/30d, morning-after, milestone
+
+safety:
+  * no command edits weights, loads a model, calls a provider/network or starts/stops a line;
+  * notes/observers/plans/checkpoints stay under <home>/state/; private notes never enter
+    the log, the M25 bundle or default drift/show output;
+  * plan/checkpoint/close: cold home + --operator --confirm; one open plan at a time;
+    accepted requires a green drift report with a green outside observer and passing evals;
+    rolled-back records the decision only — restore is an operator procedure (M26.0 does
+    not execute it);
+  * all input artifacts and --out must stay outside live homes and D:\Snapshots\father;
+  * exit codes: 0 ok/PASS, 1 runtime failure, 2 usage/invalid input,
+    3 data/verification/red, 4 safety/protocol refusal.

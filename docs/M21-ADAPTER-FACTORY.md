@@ -17,6 +17,13 @@ M21's memory model stands (facts/identity stay in journal/memory/state notes,
 not weights), M21/M24 adapters remain one candidate class under the M26
 self-edit protocol, and the Qwen-style full-weight rewrite is anonymous-worker
 research, not Lin. See [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md).
+**M26.0 note (2026-12-22).** The offline M26.0 layer is implemented on
+`lin/m26.0-offline` (tool version `0.21.0`): `lin self` state notes/observer/
+plan/checkpoint/drift/log/status + tests + drill. **M21 commands, fences,
+schemas and gates are unchanged**; the M21 drill passes **36 checks** on
+`0.21.0` (only the version expectation changed). M21/M24 adapters remain one
+candidate class under the protocol; no weight is edited, loaded or copied by
+M26.0. See [M26.0-OFFLINE.md](M26.0-OFFLINE.md).
 **Scope:** a controlled pipeline from curated episodes to a versioned, exam-gated, rollback-able
 LoRA adapter for the line's own model. **Not** automatic weight changes: no agent and no script
 promotes an adapter without an explicit operator act.

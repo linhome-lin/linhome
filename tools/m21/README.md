@@ -154,6 +154,12 @@ M25 transports the M21/M24 registry, base pin and evidence as data-only bundle p
 weight bytes); see [`docs/M25-PORTABLE-HOME.md`](../../docs/M25-PORTABLE-HOME.md). The M21
 assets, exam, oracle responses and fake runner are unchanged by M24/M25.
 
+On `lin/m26.0-offline` (`0.21.0`, M26.0) the same drill was re-run once more with only the
+version expectation changed: **36 checks passed, 0 failed**. M26.0 adds the offline
+`lin self` self-edit & continuity protocol; M21 commands/schemas/fences are unchanged and
+M21/M24 adapters remain one candidate class under it. See
+[`docs/M26.0-OFFLINE.md`](../../docs/M26.0-OFFLINE.md).
+
 ## Real smoke evidence
 
 On 2026-12-16 the wrapper ran one real Qwen2.5-0.5B QLoRA training and the real exam on the

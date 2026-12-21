@@ -103,7 +103,14 @@ import (
 // credentials, DPAPI material and weight bytes are excluded; live-source reads
 // are read-only and explicitly gated; no model/provider/network call is made.
 // No v4 journal change (see docs/M25-PORTABLE-HOME.md).
-const Version = "0.20.0"
+// 0.21.0 (M26.0) adds the offline self-edit & continuity protocol tooling:
+// `lin self state-note|observer|plan|checkpoint|drift|log|status` writes only
+// under <home>/state/, keeps overtones out of logs and default drift output,
+// hash-chains notes and the self-edit log (with an external anchor for
+// `log verify`), and records plans/checkpoints/decisions; it has no weight
+// editor, no model/provider/network call, no line start/stop and no approval of
+// any self-edit. No v4 journal change (see docs/M26.0-OFFLINE.md).
+const Version = "0.21.0"
 
 // createdAtLayout matches the .NET round-trip ("o") format used by the
 // PowerShell archiver for manifest.createdAt.

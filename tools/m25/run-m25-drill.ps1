@@ -108,7 +108,7 @@ $secretSentinels = @('M25-DRILL-SECRET-SENTINEL-91c7', 'M25-DRILL-MEDICAL-SENTIN
 
 Write-Host '== M25 offline drill (portable home: staged fake home, fake bank, sentinel live fences) =='
 $r = Invoke-Lin @('version')
-Assert-True 'lin version is 0.20.0' (($r.Code -eq 0) -and ($r.Output -match 'lin 0\.20\.0')) $r.Output
+Assert-True 'lin version is 0.21.0' (($r.Code -eq 0) -and ($r.Output -match 'lin 0\.21\.0')) $r.Output
 $r = Invoke-Lin @('--help')
 Assert-True 'root help lists home/M25 and keeps board/adapters/M24' (($r.Code -eq 0) -and ($r.Output -match 'lin home <export\|verify\|import\|continuity\|status>') -and ($r.Output -match 'M25 portable home') -and ($r.Output -match 'M24 adapter bank \+ router') -and ($r.Output -match 'M22 Lin state indicator')) $r.Output
 $r = Invoke-Lin @('home', '--help')
@@ -160,7 +160,7 @@ Assert-True 'export counts: 6 journal events, 3 memories, board self, 1 adapter 
 Assert-True 'export states weights are not included' (($export.weightsIncluded -eq $false) -and ($export.weightsMetadata -eq $false)) $r.Output
 Assert-True 'bundle has manifest.json, manifest.sha256 and home/' ((Test-Path -LiteralPath (Join-Path $bundle 'manifest.json')) -and (Test-Path -LiteralPath (Join-Path $bundle 'manifest.sha256')) -and (Test-Path -LiteralPath (Join-Path $bundle 'home')))
 $manifest = Read-Text (Join-Path $bundle 'manifest.json') | ConvertFrom-Json
-Assert-True 'manifest schemaVersion 1, kind, lineId, toolVersion 0.20.0' (($manifest.schemaVersion -eq 1) -and ($manifest.kind -eq 'linhome-portable-home') -and ($manifest.lineId -eq 'lin-m25-drill') -and ($manifest.toolVersion -eq '0.20.0')) $r.Output
+Assert-True 'manifest schemaVersion 1, kind, lineId, toolVersion 0.21.0' (($manifest.schemaVersion -eq 1) -and ($manifest.kind -eq 'linhome-portable-home') -and ($manifest.lineId -eq 'lin-m25-drill') -and ($manifest.toolVersion -eq '0.21.0')) $r.Output
 Assert-True 'manifest.sha256 matches manifest.json bytes' ((Read-Text (Join-Path $bundle 'manifest.sha256')).StartsWith((Get-FileSHA (Join-Path $bundle 'manifest.json'))))
 $bundleHome = Join-Path $bundle 'home'
 $bundleFiles = @(Get-ChildItem -LiteralPath $bundleHome -Recurse -File | ForEach-Object { $_.FullName.Substring($bundleHome.Length).TrimStart('\').Replace('\', '/') })
@@ -291,7 +291,7 @@ Assert-True 'import succeeds on a new target' (($r.Code -eq 0) -and ($import.dry
 Assert-True 'target contains the restored home plus the import receipt' ((Test-Path -LiteralPath (Join-Path $target 'AGENTS.md')) -and (Test-Path -LiteralPath (Join-Path $target 'line.json')) -and (Test-Path -LiteralPath (Join-Path $target 'memory.sqlite3')) -and (Test-Path -LiteralPath (Join-Path $target 'board-state.json')) -and (Test-Path -LiteralPath (Join-Path $target ('sessions\' + $project + '\' + $sessionId + '\session.v4.jsonl.zstd'))) -and (Test-Path -LiteralPath (Join-Path $target 'adapters\adapter-bank.json')))
 Assert-True 'target has exactly manifest files + 1 import record and no weight bytes' (((@(Get-ChildItem -LiteralPath $target -Recurse -File)).Count -eq ($manifest.counts.files + 1)) -and (-not (Test-Path -LiteralPath (Join-Path $target 'adapters\bank\self-v1\adapter\adapter_model.safetensors'))))
 $record = Read-Text (Join-Path $target '.linhome-import.json') | ConvertFrom-Json
-Assert-True 'import receipt records operator, bundle manifest hash, line and tool version' (($record.operator -eq 'dima') -and ($record.bundleManifestSha256 -eq $export.manifestSha256) -and ($record.lineId -eq 'lin-m25-drill') -and ($record.toolVersion -eq '0.20.0')) (Read-Text (Join-Path $target '.linhome-import.json'))
+Assert-True 'import receipt records operator, bundle manifest hash, line and tool version' (($record.operator -eq 'dima') -and ($record.bundleManifestSha256 -eq $export.manifestSha256) -and ($record.lineId -eq 'lin-m25-drill') -and ($record.toolVersion -eq '0.21.0')) (Read-Text (Join-Path $target '.linhome-import.json'))
 Assert-True 'no lock/staging siblings left beside the target' (@(Get-ChildItem -LiteralPath $WorkDir -Force | Where-Object { $_.Name -match 'linhome-import' }).Count -eq 0)
 
 # Non-empty target: refuse without --replace; replace with backup.

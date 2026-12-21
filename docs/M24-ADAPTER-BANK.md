@@ -31,6 +31,13 @@ M24: the M26 self-edit & continuity protocol places M21/M24 candidates under a
 plan/checkpoint/single-line-trial/drift/rollback gate. M24 bank/router/gates
 remain as built; weight bytes stay out of M25/M26 data bundles. See
 [`M26-SELF-EDIT-PROTOCOL.md`](M26-SELF-EDIT-PROTOCOL.md).
+**M26.0 note (2026-12-22).** The offline M26.0 layer is implemented on
+`lin/m26.0-offline` (tool version `0.21.0`): `lin self` state notes/observer/
+plan/checkpoint/drift/log/status + tests + drill. **M24 bank/router/gates and
+schemas are unchanged**; the M24 drill passes **56 checks** on `0.21.0` (only
+the version expectation changed). M26.0 records M24 adapter pins in the
+generation/checkpoint and never copies or edits weight bytes. See
+[M26.0-OFFLINE.md](M26.0-OFFLINE.md).
 
 ## 0. Verdict for Dima
 

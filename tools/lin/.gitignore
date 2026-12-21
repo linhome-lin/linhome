@@ -7,6 +7,8 @@
 /linm21mock.exe
 /linm25mock
 /linm25mock.exe
+/linm26mock
+/linm26mock.exe
 
 # default isolated workshop home (never the live DSH home)
 /.lin-home/

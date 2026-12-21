@@ -78,3 +78,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\m21\run-m21-drill.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\m24\run-m24-drill.ps1
 # M24 drill: 56 checks passed, 0 failed
 ```
+
+On `0.21.0` (M26.0 branch `lin/m26.0-offline`, 2026-12-22) the M25 drill was re-run with only
+the version expectation changed: **79 checks passed, 0 failed** (M21 36/36, M24 56/56 on the same
+binary). M25 code/schema/bundle/fence/drill are unchanged; M26.0's checkpoint uses M25
+export/verify for its data bundle and keeps a separate `state/` copy, while the M25 bundle still
+excludes `state/`. See [`docs/M26.0-OFFLINE.md`](../../docs/M26.0-OFFLINE.md).

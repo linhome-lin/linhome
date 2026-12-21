@@ -19,6 +19,8 @@ passed, 0 failed**), the M21 drill re-run on `0.20.0` (**36 checks passed, 0
 failed**) and the M24 drill re-run on `0.20.0` (**56 checks passed, 0 failed**).
 Full `go test ./...` green; `gofmt`/`go vet` clean. No provider/network call, no
 model run, no GPU, no real training, no live home write. See §10 and §12.
+On `lin/m26.0-offline` (`0.21.0`) the same M25 drill was re-run with only the
+version expectation changed (**79/79**, M21 **36/36**, M24 **56/56**).
 
 **M26 note (2026-12-21).** Branch `lin/m26-self-edit-protocol` (from this
 branch at `1219c4ae`) is **design only**: no M25 code, schema, bundle, fence or
@@ -29,6 +31,19 @@ category — state notes with overtones, observer notes, plans, checkpoints and 
 hash-chained self-edit log — plus a `state` manifest block and continuity
 checks; weights remain out of M25. M25 stays data-only and never claims
 subjective continuity. See [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md).
+
+**M26.0 note (2026-12-22).** The offline M26.0 layer is implemented on
+`lin/m26.0-offline` (from `lin/m26-self-edit-protocol`, tool version
+`0.21.0`): `lin self state-note|observer|plan|checkpoint|drift|log|status`,
+`internal/selfedit`, tests and `tools/m26/run-m26-drill.ps1`. **M25 code,
+schema, bundle, fence and drill are unchanged**; the M25 drill was re-run on
+`0.21.0` (**79 checks passed, 0 failed**; only the version expectation
+changed). The M26.0 checkpoint uses M25 export/verify for its data bundle
+**and** keeps a separate point-in-time `<checkpoint>/state/` copy; the M25
+bundle itself still excludes `state/` (no M25 `state/` manifest/export
+extension was added). No rollback restore is executed by `lin self`; restore
+remains the operator procedure. See
+[M26.0-OFFLINE.md](M26.0-OFFLINE.md).
 
 ## 0. Verdict for Dima
 
@@ -621,6 +636,8 @@ compatibility and no weight bytes.
 **Drills re-run on `0.20.0`:** M21 **36/36**, M24 **56/56** (version assertions
 updated; behavior unchanged). Full `go test ./...` green; `gofmt -l .` empty;
 `go vet ./...` clean.
+**Re-run on `0.21.0` (M26.0):** M25 **79/79**, M21 **36/36**, M24 **56/56**
+(version assertions updated; behavior unchanged).
 
 **What is mocked:** every home, journal, memory store, board, adapter bank and
 weight in the tests/drill is a synthetic offline fixture (`internal/m25fixture`
@@ -656,12 +673,15 @@ except in the explicit `--allow-live-source` drill case against a temp sentinel.
   hardening beyond the checks above.
 - **Board/task/schedule migration:** `schedule.json` and workspace registry are
   deliberately not exported; schedules remain a DSH/M13 gap.
-- **Self-edit / state notes / drift (M26, design only):** the state-note schema
-  with overtones, observer notes, drift diff, plan/checkpoint/rollback and
-  weight-level self-edit are designed in
-  [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md), not in M25; M25's
-  data-only bundle and continuity remain the checkpoint substrate and are
-  unchanged.
+- **Self-edit / state notes / drift (M26.0 implemented offline):** the
+  state-note schema with overtones, observer notes, drift diff,
+  plan/checkpoint/rollback-decision and weight-level self-edit are designed in
+  [M26-SELF-EDIT-PROTOCOL.md](M26-SELF-EDIT-PROTOCOL.md) and implemented
+  offline in [M26.0-OFFLINE.md](M26.0-OFFLINE.md) on `lin/m26.0-offline`
+  (`0.21.0`). M25's data-only bundle and continuity remain the checkpoint
+  substrate and are unchanged; M26.0's checkpoint adds a separate `state/`
+  copy and weight hashes, never weight bytes. No restore executor, no M25
+  `state/` export extension, no live-line self-edit.
 
 ## 12. File map
 
